@@ -1,0 +1,154 @@
+--- a/tests/shell/menubar_view_test.cpp
++++ b/tests/shell/menubar_view_test.cpp
+@@ -5,6 +5,8 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <cmath>
++#include <cstdlib>
++#include <fstream>
+ #include <ctime>
+ #include <thread>
+ 
+@@ -816,6 +818,142 @@
+     EXPECT_EQ(ui::Color::rgb(0xf6f6f6), bar->fill());
+ }
+ 
++// Isolated export for cross-renderer visual qualification. Run only this test
++// under disposable session AND system bus addresses; no user credentials or
++// hardware are required. Do not publish this test exporter to upstream.
++TEST_F(MenuBarViewTest, LawnPanelReferenceExport)
++{
++    const char *outputDirectory = std::getenv("LAWN_PANEL_REFERENCE_DIR");
++    const char *clock = std::getenv("LAWN_PANEL_REFERENCE_CLOCK");
++    if (!outputDirectory || !clock)
++        GTEST_SKIP() << "Set explicit disposable output directory and fixed clock label";
++
++    RestoreTheme restore;
++    FakeIndicators indicators;
++    indicators.m_audio = {true, false, 0.5};
++    indicators.m_network = {true, true, false, "Fixture Wi-Fi", "network-wireless-connected-66"};
++    indicators.m_bluetooth = {true, true};
++    bar->setIndicators(&indicators);
++    auto &model = bar->menuBar();
++    model.setControlShown(shell::MenuBar::Control::WiFi, true);
++    model.setControlShown(shell::MenuBar::Control::Sound, true);
++    model.setControlShown(shell::MenuBar::Control::Bluetooth, true);
++    model.setControlShown(shell::MenuBar::Control::Battery, true);
++    keyboard.setLayoutsApplier([](const std::vector<std::string> &, const std::string &) { return true; });
++    ASSERT_TRUE(keyboard.setLayouts({"us", "ru"}));
++    ASSERT_TRUE(keyboard.setLayout("us"));
++
++    struct Fixture {
++        const char *name;
++        bool dark;
++        bool checked;
++        bool opaqueFallback;
++        bool maximized;
++        bool gradient;
++        int opacity;
++    };
++    const Fixture cases[] = {
++        {"opaque-light", false, false, true, false, false, 100},
++        {"opaque-dark", true, false, true, false, false, 100},
++        {"checked-light", false, true, true, false, false, 100},
++        {"checked-dark", true, true, true, false, false, 100},
++        {"maximized", true, false, false, true, false, 100},
++        {"flat-light", false, false, false, false, false, 100},
++        {"flat-dark", true, false, false, false, false, 100},
++        {"gradient-light", false, false, false, false, true, 100},
++        {"gradient-dark", true, false, false, false, true, 100},
++        {"gradient-light-20", false, false, false, false, true, 20},
++    };
++    auto *window = bar->window()->window();
++    for (const Fixture &fixture : cases) {
++        SCOPED_TRACE(fixture.name);
++        auto theme = fixture.dark ? ui::Theme::dark() : ui::Theme::light();
++        theme.fontFamily = "Noto Sans";
++        ui::Theme::setCurrent(theme);
++        render::setOpaqueBackdrop(std::nullopt);
++        model.setBackgroundShown(true);
++        model.setBackgroundTone(fixture.dark ? "dark" : "light");
++        model.setBackgroundOpacity(fixture.opacity);
++        model.setBackgroundGradient(fixture.gradient);
++        if (fixture.opaqueFallback)
++            render::setOpaqueBackdrop(render::Color {0.9f, 0.9f, 0.9f, 1});
++        bar->backdrop().setColor(ui::Color::rgb(fixture.dark ? 0x101010 : 0xffffff));
++        std::unique_ptr<compositor::Surface> application;
++        if (fixture.maximized) {
++            application = compositor.createSurface();
++            mapApp(application.get())->maximize();
++        }
++        bar->controlIcon()->setChecked(fixture.checked);
++        frame();
++
++        const uint32_t color = fixture.maximized ? 0x000000
++                : fixture.opaqueFallback ? (fixture.dark ? 0x202020 : 0xdadada)
++                                         : (fixture.dark ? 0x1e1e1e : 0xf6f6f6);
++        const auto expectedFill = ui::Color::rgb(color).withAlpha(fixture.opacity / 100.0);
++        ASSERT_EQ(expectedFill, bar->fill());
++        ASSERT_EQ(fixture.dark || fixture.maximized, bar->lightContents());
++        ASSERT_EQ(fixture.checked, bar->controlIcon()->isPlateShown());
++
++        // The battery and clock are explicit fake inputs, not the user's
++        // device and wall clock. The normal source icon/label layout is used.
++        bar->batteryIcon()->setIconName("battery-level-60-symbolic");
++        bar->batteryIcon()->setLabel("63%");
++        bar->batteryIcon()->setVisible(true);
++        bar->clock()->setText(clock);
++        for (const auto &[scale, suffix] : { std::pair{1.0, "1"}, std::pair{1.5, "1.5"}, std::pair{2.0, "2"} }) {
++            window->setScale(scale);
++            frame();
++            window->setScale(scale);
++            bar->batteryIcon()->setIconName("battery-level-60-symbolic");
++            bar->batteryIcon()->setLabel("63%");
++            bar->batteryIcon()->setVisible(true);
++            bar->clock()->setText(clock);
++            const std::string prefix = std::string(outputDirectory) + "/" + fixture.name + "-1440x32@" + suffix + "x";
++            const ui::Image full = window->grab();
++            ASSERT_EQ(int(std::lround(1440 * scale)), full.width());
++            ASSERT_EQ(int(std::lround(32 * scale)), full.height());
++            ASSERT_TRUE(full.savePng(prefix + ".png"));
++            const ui::Bitmap content = window->contentView()->grab(scale);
++            ASSERT_EQ(full.width(), content.width());
++            ASSERT_EQ(full.height(), content.height());
++            ASSERT_TRUE(content.savePng(prefix + "-content.png"));
++
++            // Explicit measured original right-strip regions for aligned
++            // comparisons (left application menus are not fixture-matched).
++            std::ofstream regions(prefix + ".regions.tsv");
++            regions << "component\tx\ty\twidth\theight\tpixel_x\tpixel_y\tpixel_width\tpixel_height\n";
++            const std::pair<const char *, const ui::View *> items[] = {
++                {"volume", bar->volumeIcon()},
++                {"bluetooth", bar->bluetoothIcon()},
++                {"wifi", bar->networkIcon()},
++                {"battery", bar->batteryIcon()},
++                {"keyboard", bar->keyboardLayoutIcon()},
++                {"control", bar->controlIcon()},
++                {"clock", bar->clock()},
++            };
++            for (const auto &[name, item] : items) {
++                ASSERT_TRUE(item->isVisible()) << name;
++                const auto rect = onScreen(item);
++                const int x = int(std::floor(rect.x * scale));
++                const int y = int(std::floor(rect.y * scale));
++                const int right = int(std::ceil((rect.x + rect.width) * scale));
++                const int bottom = int(std::ceil((rect.y + rect.height) * scale));
++                regions << name << '\t' << rect.x << '\t' << rect.y << '\t' << rect.width << '\t' << rect.height
++                        << '\t' << x << '\t' << y << '\t' << right - x << '\t' << bottom - y << '\n';
++            }
++            ASSERT_TRUE(regions.good());
++            std::ofstream layout(prefix + ".layout.txt");
++            layout << window->layoutDump();
++            ASSERT_TRUE(layout.good());
++        }
++        application.reset();
++        render::setOpaqueBackdrop(std::nullopt);
++        window->setScale(1);
++        frame();
++    }
++    bar->setIndicators(nullptr);
++}
++
+ TEST_F(MenuBarViewTest, GradientFadesTheSelectedTintAllTheWayToTransparent)
+ {
+     auto &model = bar->menuBar();

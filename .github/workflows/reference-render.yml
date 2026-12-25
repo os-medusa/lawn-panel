@@ -1,0 +1,73 @@
+name: Original Cutefish reference renders
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/reference-render.yml'
+      - 'ci/reference-render/**'
+
+permissions:
+  contents: read
+concurrency:
+  group: original-cutefish-reference-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  reference:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: os-medusa/cutefish-compositor
+          ref: b9331feaf41b332672d4f0d4302056552a5a8323
+          path: original-reference
+          persist-credentials: false
+      - name: Verify pinned original source and apply capture-only exporter
+        run: |
+          set -euo pipefail
+          test "$(git -C original-reference rev-parse HEAD)" = b9331feaf41b332672d4f0d4302056552a5a8323
+          test -z "$(git -C original-reference status --porcelain=v1)"
+          git -C original-reference apply --check "$PWD/ci/reference-render/reference-export.patch"
+          git -C original-reference apply "$PWD/ci/reference-render/reference-export.patch"
+          test "$(git -C original-reference diff --name-only)" = tests/shell/menubar_view_test.cpp
+      - name: Prepare verified dependencies in disposable Arch image
+        run: |
+          set -euo pipefail
+          mkdir -p reference-evidence reference-build
+          docker build --platform linux/amd64 \
+            --build-arg "REFERENCE_UID=$(id -u)" --build-arg "REFERENCE_GID=$(id -g)" \
+            -t lawn-original-reference:ci ci/reference-render 2>&1 | tee reference-evidence/image-build.log
+      - name: Compile only original menu bar view test
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,nosuid,nodev,size=1g \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e LANG=C.UTF-8 \
+            -v "$PWD/original-reference:/src:ro" -v "$PWD/reference-build:/build:rw" \
+            lawn-original-reference:ci bash -euo pipefail -c '
+              cmake -S /src -B /build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr \
+                    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+              cmake --build /build --target menubar_view_test --parallel 3
+            ' 2>&1 | tee reference-evidence/compile.log
+      - name: Capture real original test rendering in isolated private buses
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges \
+            --read-only --tmpfs /tmp:rw,nosuid,nodev,size=1g \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD/original-reference:/src:ro" -v "$PWD/reference-build:/build:ro" \
+            -v "$PWD/ci/reference-render:/ci:ro" -v "$PWD/reference-evidence:/evidence:rw" \
+            lawn-original-reference:ci bash /ci/run-reference.sh 2>&1 | tee reference-evidence/original-tests.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cutefish-reference-b9331fea
+          path: reference-evidence/
+          if-no-files-found: error
+          retention-days: 14
