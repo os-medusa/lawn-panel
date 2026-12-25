@@ -2,6 +2,14 @@
 //! Platform-independent clock and presentation policy for Lawn Panel.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "desktop")]
+pub mod services;
+
+pub mod calendar_model;
+pub mod settings;
+#[cfg(feature = "tray")]
+pub mod tray;
+
 pub const APP_ID: &str = "ru.medusium.lawn.Panel";
 pub const HEIGHT: u32 = 32;
 /// A zero width lets layer-shell choose the width from opposite anchors.
@@ -53,6 +61,22 @@ pub struct Colors {
 }
 impl Palette {
     pub fn colors(self) -> Colors {
+        #[cfg(feature = "desktop")]
+        {
+            use lawn_toolkit::ui::theme::Theme;
+            let t = if self == Self::Dark {
+                Theme::dark()
+            } else {
+                Theme::light()
+            };
+            Colors {
+                background: t.background.argb() & 0xffffff,
+                foreground: t.text.argb() & 0xffffff,
+                secondary: t.disabled_text.argb() & 0xffffff,
+                hover: t.alternate_background.argb() & 0xffffff,
+            }
+        }
+        #[cfg(not(feature = "desktop"))]
         match self {
             Self::Light => Colors {
                 background: 0xf5f6f7,

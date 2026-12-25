@@ -3,7 +3,13 @@ use lawn_panel::{APP_ID, Clock, ThemePreference};
 use std::{env, io};
 
 #[cfg(feature = "gui")]
+mod calendar;
+#[cfg(all(feature = "gui", feature = "desktop"))]
+mod control;
+#[cfg(feature = "gui")]
 mod panel;
+#[cfg(feature = "gui")]
+mod pointer_popup;
 
 fn main() {
     if let Err(err) = run() {

@@ -7,10 +7,23 @@ publish = false
 description = "Standalone menu bar and desktop status panel for Lawn"
 
 [features]
-default = ["gui"]
-gui = ["dep:gpui", "dep:gpui_platform"]
+default = ["gui", "desktop", "tray"]
+gui = ["dep:gpui", "dep:gpui_platform", "lawn-toolkit?/gpui-fast"]
+desktop = ["dep:lawn-clients", "dep:lawn-toolkit", "dep:async-channel", "dep:async-io", "dep:futures-lite"]
+tray = ["desktop", "dep:zbus", "dep:image"]
 
 [dependencies]
 jiff = "=1.1.1"
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
+lawn-clients = { path = "deps/lawn-framework/clients", optional = true }
+lawn-toolkit = { path = "deps/lawn-toolkit", default-features = false, features = ["dbus"], optional = true }
+async-channel = { version = "=2.5.0", optional = true }
+async-io = { version = "=2.7.0", optional = true }
+futures-lite = { version = "=2.7.0", optional = true }
+
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"], optional = true }
+image = { version = "=0.25.10", default-features = false, optional = true }
+
+[dev-dependencies]
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "bus-impl"] }

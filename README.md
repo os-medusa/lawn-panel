@@ -1,54 +1,87 @@
 # Lawn Panel
 
-A standalone Rust / GPUI Fast panel for Lawn and Medusa OS. This first slice
-implements a genuine Wayland top-edge layer surface with a 32-logical-pixel
-exclusive zone and no keyboard focus, plus an explicit ordinary-window
-preview. It is not yet the full desktop menu bar.
+Independent Rust / GPUI Fast panel for Lawn and Medusa OS. The native mode
+is a real Wayland layer-shell surface: top + left + right anchors, compositor
+configured width, 32 logical-pixel exclusive zone, no keyboard focus.
+An ordinary `--preview` window is explicitly separate.
 
-- Local date and time, with clickable date visibility.
-- Re-arms a single timer at the next wall-clock minute boundary; not a
-  periodic paint/animation loop. No notification if the label did not change.
-- Follow-system platform appearance, or explicit light/dark.
-- The global menu, workspaces, tray and control-center modules are visibly
-  unavailable until live adapters are connected. No fabricated system data.
-- Single default-output surface for now. No fake xdg positioning, fallback
-  to an ordinary window, global keyboard grabs or forced activation.
+## Implemented without the new compositor
 
-## Build and use
+- Local clock, clickable calendar (month navigation, day selection, Today),
+  settings link and one minute-boundary timer. Date changes also follow
+  the existing TimeDate client when the service is available.
+- Follow-system appearance, explicit light/dark and shared Lawn Toolkit
+  palette/icon theme. No fake wallpaper or maximized-window state.
+- Pointer-only native anchored Control Center with real Framework clients:
+  battery, current power profile and selection, NetworkManager connection
+  status / Wi-Fi toggle / explicit scan / saved-network connect-disconnect,
+  BlueZ status / on-off / paired-device connect-disconnect.
+- Existing Cutefish Brightness service: actual per-connector values and
+  +/- controls, owner/connector validation, per-display error reporting.
+- Conventional KDE StatusNotifierItem watcher/host and D-BusMenu: live
+  registration, icon pixmap or themed icon, activate/secondary/context
+  actions, menu layout, leaf selection and owner loss. It does not steal an
+  existing watcher. No periodic scan, no clipboard capture.
+- Direct Settings module links for installed Cutefish Settings. Its absence
+  is shown explicitly. New network credentials and pairing stay in Settings.
 
-Install Rust 1.101, the GPUI Wayland native development dependencies, and
-a Mesa/Vulkan runtime. Run on a Wayland session:
+The native global menu, compositor-specific status surfaces and current
+keyboard-layout indicator are not yet available to an external panel.
+Audio has a focused shared Framework readiness-API prerequisite (see
+[service integration](docs/service-integration.md)). No virtual desktop
+widget or placeholder; it is not a panel feature.
+
+## Build
+
+This private repo intentionally uses the user's existing **private**
+Lawn Framework and Lawn Toolkit, pinned below. They are not bundled or
+copied into tracked files. Install Rust 1.101, GPUI Wayland development
+dependencies (Wayland, xkbcommon, fontconfig, freetype, Vulkan etc.) and a
+Mesa/Vulkan runtime. Configure normal Git authentication with read-only
+access to both dependency repositories.
 
 ```sh
+bash scripts/prepare-deps.sh
 cargo build --locked
-cargo run --locked -- --panel     # native role, also the default
-cargo run --locked -- --preview   # explicit ordinary window
+cargo run --locked -- --panel
+cargo run --locked -- --preview
+cargo run --locked -- --theme system
 cargo run --locked -- --theme dark
 cargo run --locked -- --theme light
 cargo run --locked -- --clock
 ```
 
-Native mode requires `zwlr_layer_shell_v1`. The current Lawn compositor
-does not implement that role; see the source-pinned
-[compositor contract](docs/compositor-contract.md). A compatible compositor
-can host the panel independently of Lawn. Native Wayland surface creation
-and graphics have not yet been smoke-tested in a live graphical session.
-The cloud environment has no Wayland session.
+The preparation script verifies both exact Git commit IDs; its only
+disposable manifest substitution is the already-pinned Framework Toolkit
+git dependency to the sibling checkout under ignored `deps/`.
 
-The `--clock` CLI and non-GUI tests run headlessly:
+Native mode requires `zwlr_layer_shell_v1`. The current Lawn compositor
+does not expose the role; see [compositor contract](docs/compositor-contract.md).
+A different layer-shell compositor can host it. Both GUI modes connect the
+same live service adapters; they never fabricate missing data. On a host
+without the Cutefish service, brightness, appearance and Settings functions
+report unavailable. Clicking an enabled control is what issues a request.
+No actual graphical Wayland session, user's system bus/device mutations,
+or user's live tray session were tested in the cloud.
+
+## Verification
 
 ```sh
 cargo test --locked --no-default-features
-cargo clippy --locked --no-default-features --all-targets -- -D warnings
-cargo fmt --check
+cargo test --locked --no-default-features --features desktop,tray
+cargo clippy --locked --all-targets -- -D warnings
 cargo check --locked --all-targets
+cargo fmt --check
+# On a host allowing isolated Unix-domain socket listeners (no user bus):
+cargo test --locked --no-default-features --features tray --test tray_private_bus -- --ignored
 ```
 
-The initial clock label is ISO date and 24-hour local time via Jiff;
-shared Lawn locale, appearance watcher, menu widgets and Framework service
-clients must replace these interim adapters when the pinned private
-dependencies can be linked. Production wallpaper gradient, pure black
-maximized backdrop, output lifecycle and task/status/menu integration are
-explicitly compositor-owned requirements, not simulated in this panel.
+CI requires optional repository/org secret
+`LAWN_DEPENDENCIES_READ_TOKEN` with read-only contents access to
+`os-medusa/lawn-framework` and `os-medusa/lawn-toolkit`. When absent, the
+workflow produces a visible warning and **skips integrated checks**, not a
+claim of verified build. Local prepared snapshots were used for checks.
 
-MIT. No changes to Lawn Compositor, Toolkit, Framework, or Dock.
+Source-pinned [service integration and limitations](docs/service-integration.md).
+
+MIT. No other repo changed by this panel implementation.
