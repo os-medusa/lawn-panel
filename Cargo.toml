@@ -1,0 +1,16 @@
+[package]
+name = "lawn-panel"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Standalone menu bar and desktop status panel for Lawn"
+
+[features]
+default = ["gui"]
+gui = ["dep:gpui", "dep:gpui_platform"]
+
+[dependencies]
+jiff = "=1.1.1"
+gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
+gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
