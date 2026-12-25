@@ -16,6 +16,7 @@ An ordinary `--preview` window is explicitly separate.
   battery, current power profile and selection, NetworkManager connection
   status / Wi-Fi toggle / explicit scan / saved-network connect-disconnect,
   BlueZ status / on-off / paired-device connect-disconnect.
+- Default PipeWire output volume/mute via the shared Framework AudioModel and event-loop readiness API. No connected-idle polling or second audio backend.
 - Existing Cutefish Brightness service: actual per-connector values and
   +/- controls, owner/connector validation, per-display error reporting.
 - Conventional KDE StatusNotifierItem watcher/host and D-BusMenu: live
@@ -27,17 +28,14 @@ An ordinary `--preview` window is explicitly separate.
 
 The native global menu, compositor-specific status surfaces and current
 keyboard-layout indicator are not yet available to an external panel.
-Audio has a focused shared Framework readiness-API prerequisite (see
-[service integration](docs/service-integration.md)). No virtual desktop
-widget or placeholder; it is not a panel feature.
+Audio output controls use the restored shared Framework readiness API; further audio routing and input management remain in Settings. No virtual desktop widget or placeholder; it is not a panel feature.
 
 ## Build
 
 This private repo intentionally uses the user's existing **private**
 Lawn Framework and Lawn Toolkit, pinned below. They are not bundled or
 copied into tracked files. Install Rust 1.101, GPUI Wayland development
-dependencies (Wayland, xkbcommon, fontconfig, freetype, Vulkan etc.) and a
-Mesa/Vulkan runtime. Configure normal Git authentication with read-only
+dependencies (Wayland, xkbcommon, fontconfig, freetype, Vulkan etc.), PipeWire/SPA development libraries and libclang, and a Mesa/Vulkan runtime. Configure normal Git authentication with read-only
 access to both dependency repositories.
 
 ```sh
@@ -61,14 +59,13 @@ A different layer-shell compositor can host it. Both GUI modes connect the
 same live service adapters; they never fabricate missing data. On a host
 without the Cutefish service, brightness, appearance and Settings functions
 report unavailable. Clicking an enabled control is what issues a request.
-No actual graphical Wayland session, user's system bus/device mutations,
-or user's live tray session were tested in the cloud.
+No actual graphical Wayland session, real PipeWire daemon or hardware, user's system bus/device mutations, or user's live tray session were tested in the cloud.
 
 ## Verification
 
 ```sh
 cargo test --locked --no-default-features
-cargo test --locked --no-default-features --features desktop,tray
+cargo test --locked --no-default-features --features desktop,tray,audio
 cargo clippy --locked --all-targets -- -D warnings
 cargo check --locked --all-targets
 cargo fmt --check

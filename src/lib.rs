@@ -2,6 +2,8 @@
 //! Platform-independent clock and presentation policy for Lawn Panel.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "audio")]
+mod audio;
 #[cfg(feature = "desktop")]
 pub mod services;
 

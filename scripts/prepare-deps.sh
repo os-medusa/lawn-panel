@@ -2,7 +2,7 @@
 # The two exact private source trees remain ignored build inputs, never vendored.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-framework=65c0f0d0b60c8a990d07ce1803e318060ead1ae1
+framework=874c104ccbfc2cdab816f8f2e1f47320b2c952ab
 toolkit=05facb22b33c24c1bb4f5f166d25b420b448a989
 mkdir -p deps
 prepare_one() {

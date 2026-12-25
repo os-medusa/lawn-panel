@@ -7,10 +7,11 @@ publish = false
 description = "Standalone menu bar and desktop status panel for Lawn"
 
 [features]
-default = ["gui", "desktop", "tray"]
+default = ["gui", "desktop", "tray", "audio"]
 gui = ["dep:gpui", "dep:gpui_platform", "lawn-toolkit?/gpui-fast"]
 desktop = ["dep:lawn-clients", "dep:lawn-toolkit", "dep:async-channel", "dep:async-io", "dep:futures-lite"]
 tray = ["desktop", "dep:zbus", "dep:image"]
+audio = ["desktop", "lawn-clients/native-audio", "dep:libc"]
 
 [dependencies]
 jiff = "=1.1.1"
@@ -24,6 +25,8 @@ futures-lite = { version = "=2.7.0", optional = true }
 
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io"], optional = true }
 image = { version = "=0.25.10", default-features = false, optional = true }
+
+libc = { version = "=0.2.192", optional = true }
 
 [dev-dependencies]
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "bus-impl"] }

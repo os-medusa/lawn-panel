@@ -174,7 +174,12 @@ pub fn compact_labels(state: &Snapshot) -> String {
         Availability::Loading => "Battery …".into(),
         Availability::Unavailable(_) => "Battery —".into(),
     };
-    format!("{wifi} · {bt} · {battery}")
+    let audio = match &state.audio {
+        Availability::Ready(a) if a.muted => "Muted".into(),
+        Availability::Ready(a) => format!("Vol {}%", a.percent),
+        _ => "Sound —".into(),
+    };
+    format!("{audio} · {wifi} · {bt} · {battery}")
 }
 pub struct QuickSettings {
     state: Entity<LiveState>,
@@ -289,7 +294,13 @@ impl Render for QuickSettings {
                         .justify_between()
                         .items_center()
                         .gap(px(5.))
-                        .child(format!("{} · {}%", choice.name, choice.signal));
+                        .child(
+                            if choice.access_point.is_empty() || choice.access_point == "/" {
+                                format!("{} · signal unavailable", choice.name)
+                            } else {
+                                format!("{} · {}%", choice.name, choice.signal)
+                            },
+                        );
                     let saved = !choice.profile.is_empty() && choice.profile != "/";
                     if saved && (choice.active || choice.can_activate) {
                         let owner = n.owner.clone();
@@ -491,10 +502,75 @@ impl Render for QuickSettings {
             }
         }
         rows.push(brightness);
-        rows.push(row(
+        #[allow(unused_mut)] // Mutated only when native audio controls are compiled.
+        let mut sound = row(
             "Sound",
-            "Direct audio control pending event-driven Framework API".into(),
-        ));
+            if let Availability::Ready(a) = &state.audio {
+                format!(
+                    "{} · {}%{}",
+                    a.name,
+                    a.percent,
+                    if a.muted { " · muted" } else { "" }
+                )
+            } else {
+                unavailable(&state.audio)
+            },
+        );
+        #[cfg(feature = "audio")]
+        if let Availability::Ready(a) = &state.audio
+            && a.writable
+        {
+            let (generation, id, serial, muted) = (a.generation, a.id, a.serial.clone(), a.muted);
+            sound = sound.child(
+                div()
+                    .id("mute")
+                    .cursor_pointer()
+                    .p(px(5.))
+                    .child(if muted { "Unmute" } else { "Mute" })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.request(
+                            Command::AudioMuted {
+                                generation,
+                                id,
+                                serial: serial.clone(),
+                                muted: !muted,
+                            },
+                            cx,
+                        )
+                    })),
+            );
+            let mut buttons = div().flex().gap(px(12.));
+            let mut steps = Vec::new();
+            if a.percent > 0 {
+                steps.push(("−", a.percent.saturating_sub(10).min(150)));
+            }
+            if a.percent < 100 {
+                steps.push(("+", a.percent.saturating_add(10).min(100)));
+            }
+            for (label, percent) in steps {
+                let serial = a.serial.clone();
+                buttons = buttons.child(
+                    div()
+                        .id(format!("vol:{label}"))
+                        .cursor_pointer()
+                        .p(px(5.))
+                        .child(label)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.request(
+                                Command::AudioVolume {
+                                    generation,
+                                    id,
+                                    serial: serial.clone(),
+                                    percent,
+                                },
+                                cx,
+                            )
+                        })),
+                );
+            }
+            sound = sound.child(buttons);
+        }
+        rows.push(sound);
         rows.push(row(
             "Keyboard layout",
             "Active layout requires the compositor".into(),
@@ -579,6 +655,7 @@ pub struct TrayMenuView {
     item: tray::ItemId,
     palette: Palette,
     _observe: Subscription,
+    _release: Subscription,
 }
 #[cfg(feature = "tray")]
 impl TrayMenuView {
@@ -589,11 +666,19 @@ impl TrayMenuView {
         cx: &mut Context<Self>,
     ) -> Self {
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
+        let release = cx.on_release(|view, cx| {
+            view.state.update(cx, |s, cx| {
+                if s.tray.menu.as_ref().is_some_and(|m| m.item == view.item) {
+                    s.tray_request(tray::Command::CloseMenu, cx);
+                }
+            });
+        });
         Self {
             state,
             item,
             palette,
             _observe: observe,
+            _release: release,
         }
     }
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {

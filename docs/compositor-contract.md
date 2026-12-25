@@ -128,7 +128,7 @@ artificial gradient, fake transparency or false black override.
 Existing desktop service integration is now implemented separately through
 pinned Toolkit/Framework APIs; see [service integration](service-integration.md).
 This includes UPower, PowerProfiles, NetworkManager, BlueZ, appearance, TimeDate,
-Brightness and conventional D-Bus tray. No system service logic is to be copied
+Brightness, native audio and conventional D-Bus tray. No system service logic is to be copied
 into compositor. The active keyboard-layout indicator needs the compositor's
 actual input/seat layout state; provide a versioned, seat-scoped subscribe
 and select API for the current layout and available layouts, matching the

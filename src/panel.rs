@@ -258,6 +258,12 @@ impl Panel {
         self.controls.dismiss(cx);
         let id = item.id.clone();
         if !middle && item.menu_path.is_some() && (right || item.item_is_menu) {
+            if self.tray_menu.visible_handle().is_some() {
+                self.tray_menu.dismiss(cx);
+                self.state
+                    .update(cx, |s, cx| s.tray_request(tray::Command::CloseMenu, cx));
+                return;
+            }
             self.state.update(cx, |s, cx| {
                 s.tray_request(tray::Command::OpenMenu { id: id.clone() }, cx)
             });
@@ -293,7 +299,9 @@ impl Render for Panel {
         #[cfg(feature = "desktop")]
         let error = error.or(self.controls.last_error());
         #[cfg(feature = "tray")]
-        let error = error.or(self.tray_menu.last_error());
+        let error = error
+            .or(self.tray_menu.last_error())
+            .or_else(|| self.state.read(cx).tray.error.clone());
         let mut bar = div()
             .size_full()
             .flex()

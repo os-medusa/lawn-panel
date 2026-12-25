@@ -100,7 +100,18 @@ pub struct Brightness {
     pub unavailable: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Audio {
+    pub generation: u64,
+    pub id: u32,
+    pub serial: String,
+    pub name: String,
+    pub percent: u16,
+    pub muted: bool,
+    pub writable: bool,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub audio: Availability<Audio>,
     pub battery: Availability<Battery>,
     pub network: Availability<Network>,
     pub bluetooth: Availability<Bluetooth>,
@@ -113,6 +124,20 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    #[cfg(feature = "audio")]
+    AudioVolume {
+        generation: u64,
+        id: u32,
+        serial: String,
+        percent: u16,
+    },
+    #[cfg(feature = "audio")]
+    AudioMuted {
+        generation: u64,
+        id: u32,
+        serial: String,
+        muted: bool,
+    },
     Wifi {
         owner: String,
         enabled: bool,
@@ -151,10 +176,14 @@ pub struct Services {
 }
 impl Services {
     pub fn start() -> Self {
-        Self::launch(|| (Connection::system().ok(), Connection::session().ok()))
+        Self::launch(
+            || (Connection::system().ok(), Connection::session().ok()),
+            true,
+        )
     }
     fn launch(
         buses: impl FnOnce() -> (Option<Connection>, Option<Connection>) + Send + 'static,
+        enable_audio: bool,
     ) -> Self {
         let (out, updates) = async_channel::bounded(1);
         let handle = Arc::new(Mutex::new(None));
@@ -176,7 +205,7 @@ impl Services {
                 if thread_stop.load(Ordering::Acquire) {
                     return;
                 }
-                let worker = Worker::new(ev.clone(), system, session, out);
+                let worker = Worker::new(ev.clone(), system, session, out, enable_audio);
                 WORKER.with(|slot| *slot.borrow_mut() = Rc::downgrade(&worker));
                 worker.start();
                 if !thread_stop.load(Ordering::Acquire)
@@ -225,6 +254,7 @@ impl Drop for Services {
 
 fn unavailable_all(reason: &str) -> Snapshot {
     Snapshot {
+        audio: Availability::Unavailable(reason.into()),
         battery: Availability::Unavailable(reason.into()),
         network: Availability::Unavailable(reason.into()),
         bluetooth: Availability::Unavailable(reason.into()),
@@ -260,6 +290,10 @@ const BRIGHT: &str = "org.cutefish.Services.Brightness";
 const BRIGHT_PATH: &str = "/org/cutefish/Services/Brightness";
 struct Worker {
     ev: Rc<EventLoop>,
+    #[cfg(feature = "audio")]
+    audio: RefCell<Option<Rc<crate::audio::AudioBridge>>>,
+    #[cfg(feature = "audio")]
+    enable_audio: bool,
     system: Option<Connection>,
     session: Option<Connection>,
     out: Sender<Snapshot>,
@@ -284,8 +318,15 @@ impl Worker {
         system: Option<Connection>,
         session: Option<Connection>,
         out: Sender<Snapshot>,
+        enable_audio: bool,
     ) -> Rc<Self> {
         let mut state = Snapshot::default();
+        if !cfg!(feature = "audio") || !enable_audio {
+            state.audio = Availability::Unavailable(
+                "Native audio unavailable in this build or fixture".into(),
+            );
+        }
+
         if system.is_none() {
             state.battery = Availability::Unavailable("UPower / system bus unavailable".into());
             state.network =
@@ -308,6 +349,10 @@ impl Worker {
         };
         Rc::new(Self {
             ev,
+            #[cfg(feature = "audio")]
+            audio: Default::default(),
+            #[cfg(feature = "audio")]
+            enable_audio,
             system,
             session,
             out,
@@ -361,6 +406,16 @@ impl Worker {
     }
     fn start(self: &Rc<Self>) {
         self.publish();
+        #[cfg(feature = "audio")]
+        if self.enable_audio {
+            let weak = Rc::downgrade(self);
+            let bridge = crate::audio::AudioBridge::start(self.ev.clone(), move |audio| {
+                if let Some(s) = weak.upgrade() {
+                    s.update(|state| state.audio = audio);
+                }
+            });
+            self.audio.replace(Some(bridge));
+        }
         if let Some(bus) = &self.system {
             self.watch(bus, UPOWER, ServiceKind::Battery);
             self.watch(
@@ -728,6 +783,36 @@ impl Worker {
     }
     fn command(&self, cmd: Command) {
         let result: Result<(), String> = match cmd {
+            #[cfg(feature = "audio")]
+            Command::AudioVolume {
+                generation,
+                id,
+                serial,
+                percent,
+            } => self
+                .audio
+                .borrow()
+                .as_ref()
+                .ok_or("Audio backend unavailable".to_owned())
+                .and_then(|a| {
+                    a.set_volume(generation, id, &serial, percent)
+                        .map_err(|e| e.to_string())
+                }),
+            #[cfg(feature = "audio")]
+            Command::AudioMuted {
+                generation,
+                id,
+                serial,
+                muted,
+            } => self
+                .audio
+                .borrow()
+                .as_ref()
+                .ok_or("Audio backend unavailable".to_owned())
+                .and_then(|a| {
+                    a.set_muted(generation, id, &serial, muted)
+                        .map_err(|e| e.to_string())
+                }),
             Command::Wifi { owner, enabled } => (|| {
                 let current = self.network.borrow();
                 let client = current
@@ -1053,7 +1138,7 @@ mod tests {
     }
     #[test]
     fn isolated_no_bus_worker_emits_unavailable_and_stops() {
-        let svc = Services::launch(|| (None, None));
+        let svc = Services::launch(|| (None, None), false);
         let state = async_io::block_on(async {
             futures_lite::future::or(async { svc.updates.recv().await.ok() }, async {
                 async_io::Timer::after(std::time::Duration::from_secs(3)).await;
@@ -1062,6 +1147,7 @@ mod tests {
             .await
         })
         .expect("service snapshot");
+        assert!(matches!(state.audio, Availability::Unavailable(_)));
         assert!(matches!(state.battery, Availability::Unavailable(_)));
         assert!(matches!(state.network, Availability::Unavailable(_)));
         assert!(matches!(state.brightness, Availability::Unavailable(_)));
