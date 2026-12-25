@@ -163,6 +163,9 @@ impl<H: Copy + Eq> PopupGate<H> {
             _ => false,
         }
     }
+    pub fn is_closed(&self) -> bool {
+        matches!(self.phase, PopupPhase::Closed)
+    }
     pub fn visible(&self) -> Option<H> {
         match self.phase {
             PopupPhase::Open(h) => Some(h),

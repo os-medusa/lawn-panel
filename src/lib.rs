@@ -7,8 +7,17 @@ mod audio;
 #[cfg(feature = "desktop")]
 pub mod services;
 
+pub mod bar;
 pub mod calendar_model;
+#[cfg(feature = "desktop")]
+mod clock_format;
+#[cfg(feature = "desktop")]
+mod native_icu;
+#[cfg(feature = "gui")]
+pub mod panel_strip;
 pub mod settings;
+#[cfg(all(feature = "gui", feature = "desktop"))]
+pub mod symbols;
 #[cfg(feature = "tray")]
 pub mod tray;
 
@@ -128,12 +137,20 @@ impl Clock {
 /// Wait for the next wall-clock minute boundary. The UI takes one fresh
 /// wall-clock sample on expiry and recomputes; no fixed-rate drift or FPS loop.
 pub fn until_next_minute(now: SystemTime) -> Duration {
-    const MINUTE: i128 = 60_000_000_000;
+    until_next_tick(now, false)
+}
+/// Source clock only wakes on the next actual requested second or minute.
+pub fn until_next_tick(now: SystemTime, seconds: bool) -> Duration {
+    let period: i128 = if seconds {
+        1_000_000_000
+    } else {
+        60_000_000_000
+    };
     let nanos = match now.duration_since(UNIX_EPOCH) {
         Ok(d) => d.as_nanos() as i128,
         Err(e) => -(e.duration().as_nanos() as i128),
     };
-    Duration::from_nanos((MINUTE - nanos.rem_euclid(MINUTE)) as u64)
+    Duration::from_nanos((period - nanos.rem_euclid(period)) as u64)
 }
 
 #[cfg(test)]

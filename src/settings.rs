@@ -6,6 +6,7 @@ use std::{io, os::unix::fs::PermissionsExt, process::Command};
 const EXEC: &str = "/usr/bin/cutefish-settings";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    About,
     DateTime,
     Sound,
     Wlan,
@@ -20,6 +21,7 @@ pub enum Page {
 impl Page {
     pub const fn module(self) -> &'static str {
         match self {
+            Self::About => "about",
             Self::DateTime => "datetime",
             Self::Sound => "sound",
             Self::Wlan => "wlan",
@@ -41,14 +43,24 @@ pub fn installed() -> bool {
 /// Returns spawn failure explicitly; process failure is reported on stderr.
 /// Successful spawn isn't a guarantee the requested window has appeared.
 pub fn launch(page: Page) -> io::Result<()> {
-    let mut child = Command::new(EXEC)
-        .args(["-m", page.module()])
-        .env_remove("WAYLAND_SOCKET")
-        .spawn()?;
+    launch_with(Some(page))
+}
+pub fn launch_general() -> io::Result<()> {
+    launch_with(None)
+}
+fn launch_with(page: Option<Page>) -> io::Result<()> {
+    let mut command = Command::new(EXEC);
+    if let Some(page) = page {
+        command.args(["-m", page.module()]);
+    }
+    let mut child = command.env_remove("WAYLAND_SOCKET").spawn()?;
     std::thread::spawn(move || match child.wait() {
         Ok(status) if status.success() => (),
-        Ok(status) => eprintln!("Settings {} exited with {status}", page.module()),
-        Err(err) => eprintln!("Cannot wait for Settings {}: {err}", page.module()),
+        Ok(status) => eprintln!("Settings exited with {status}"),
+        Err(err) => eprintln!(
+            "Cannot wait for Settings {}: {err}",
+            page.map_or("main", Page::module)
+        ),
     });
     Ok(())
 }

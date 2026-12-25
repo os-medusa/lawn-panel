@@ -3,7 +3,7 @@
 //! focus or grab, no guessed compositor-global window coordinates.
 use gpui::{
     AnyWindowHandle, App, Bounds, Context, Entity, Pixels, Render, Subscription, Window,
-    WindowBounds, WindowKind, WindowOptions, point,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, point,
     popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions},
     px, size,
 };
@@ -47,15 +47,36 @@ pub fn anchored_options(
             gravity: PopupGravity::BottomLeft,
             constraint_adjustment: PopupConstraintAdjustment::SLIDE_X
                 | PopupConstraintAdjustment::FLIP_Y,
-            offset: point(px(0.), px(4.)),
+            offset: point(px(0.), px(lawn_panel::bar::POPUP_GAP)),
             grab: false,
         }),
         titlebar: None,
+        window_background: WindowBackgroundAppearance::Transparent,
         focus: false,
         is_resizable: false,
         is_minimizable: false,
         ..Default::default()
     }
+}
+/// Source panel geometry: align at entry's logical left+inset and clamp
+/// against the panel viewport's two output-local edges with 6px margins.
+/// Wayland popup parent remains the compositor's actual panel surface.
+pub fn anchored_left_options(
+    window: &Window,
+    left: Pixels,
+    width: f32,
+    height: f32,
+) -> WindowOptions {
+    let margin = px(lawn_panel::bar::POPUP_GAP);
+    let viewport = window.viewport_size();
+    let right = (viewport.width - px(width) - margin).max(margin);
+    let x = left.max(margin).min(right);
+    let mut options = anchored_options(window, x, width, height);
+    if let WindowKind::AnchoredPopup(popup) = &mut options.kind {
+        popup.anchor = PopupAnchor::BottomLeft;
+        popup.gravity = PopupGravity::BottomRight;
+    }
+    options
 }
 fn close_handle(handle: AnyWindowHandle, cx: &mut App) -> bool {
     handle
@@ -100,8 +121,8 @@ impl PointerPopup {
             _release: release,
         }
     }
-    pub fn last_error(&self) -> Option<String> {
-        self.state.borrow().error.clone()
+    pub fn is_idle(&self) -> bool {
+        self.state.borrow().gate.is_closed()
     }
     pub fn visible_handle(&self) -> Option<AnyWindowHandle> {
         self.state.borrow().gate.visible()

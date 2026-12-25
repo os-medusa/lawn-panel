@@ -3,10 +3,11 @@
 //! Rc models live on one blocking Lawn EventLoop; GPUI sees owned snapshots.
 use async_channel::{Receiver, Sender};
 use lawn_clients::{
+    accounts::UserAccount,
     appearance::Appearance,
     bluez::Manager,
     networkmanager::{
-        ACTIVE,
+        ACTIVE, WIRELESS,
         model::{Model, Type},
         monitor::Monitor,
         vpn::Plugins,
@@ -16,13 +17,15 @@ use lawn_clients::{
     upower::{DISPLAY_DEVICE, Device, SERVICE as UPOWER},
 };
 use lawn_toolkit::base::{
-    dbus::{Connection, Match, NameWatch},
+    dbus::{Connection, Match, NameWatch, Slot},
     dbus_types::{Variant, VariantMap},
     event_loop::{EventLoop, LoopHandle},
+    file_watcher::FileWatch,
     signal::{Signal, Subscription},
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    path::PathBuf,
     rc::{Rc, Weak},
     sync::{
         Arc, Mutex,
@@ -42,6 +45,7 @@ pub enum Availability<T> {
 pub struct Battery {
     pub percent: u8,
     pub state: Option<u32>,
+    pub on_battery: Option<bool>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetworkChoice {
@@ -59,6 +63,10 @@ pub struct Network {
     pub owner: String,
     pub wifi: Option<bool>,
     pub hardware_wifi: Option<bool>,
+    pub wired_available: bool,
+    pub wired: bool,
+    pub hotspot: bool,
+    pub wireless_signal: Option<u8>,
     pub active: Vec<String>,
     pub choices: Vec<NetworkChoice>,
 }
@@ -87,6 +95,12 @@ pub struct Power {
 pub struct AppearanceState {
     pub dark: bool,
     pub icon_theme: String,
+    pub font_family: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub user_name: String,
+    pub icon_file: String,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DisplayBrightness {
@@ -111,6 +125,8 @@ pub struct Audio {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub bar: crate::bar::Preferences,
+    pub account: Option<Account>,
     pub audio: Availability<Audio>,
     pub battery: Availability<Battery>,
     pub network: Availability<Network>,
@@ -179,11 +195,13 @@ impl Services {
         Self::launch(
             || (Connection::system().ok(), Connection::session().ok()),
             true,
+            Some(lawn_toolkit::base::paths::config_home().join("cutefish")),
         )
     }
     fn launch(
         buses: impl FnOnce() -> (Option<Connection>, Option<Connection>) + Send + 'static,
         enable_audio: bool,
+        config_root: Option<PathBuf>,
     ) -> Self {
         let (out, updates) = async_channel::bounded(1);
         let handle = Arc::new(Mutex::new(None));
@@ -205,7 +223,8 @@ impl Services {
                 if thread_stop.load(Ordering::Acquire) {
                     return;
                 }
-                let worker = Worker::new(ev.clone(), system, session, out, enable_audio);
+                let worker =
+                    Worker::new(ev.clone(), system, session, out, enable_audio, config_root);
                 WORKER.with(|slot| *slot.borrow_mut() = Rc::downgrade(&worker));
                 worker.start();
                 if !thread_stop.load(Ordering::Acquire)
@@ -254,6 +273,8 @@ impl Drop for Services {
 
 fn unavailable_all(reason: &str) -> Snapshot {
     Snapshot {
+        bar: Default::default(),
+        account: None,
         audio: Availability::Unavailable(reason.into()),
         battery: Availability::Unavailable(reason.into()),
         network: Availability::Unavailable(reason.into()),
@@ -280,6 +301,7 @@ struct Source<T> {
 #[derive(Clone, Copy)]
 enum ServiceKind {
     Battery,
+    Account,
     Power,
     Appearance,
     Time,
@@ -300,6 +322,14 @@ struct Worker {
     last: RefCell<Option<Snapshot>>,
     state: RefCell<Snapshot>,
     battery: RefCell<Option<Source<Device>>>,
+    battery_owner: RefCell<String>,
+    battery_power: Cell<Option<bool>>,
+    battery_power_call: RefCell<Slot>,
+    battery_power_match: RefCell<Match>,
+    account: RefCell<Option<Source<UserAccount>>>,
+    local_account: Option<Account>,
+    config_root: Option<PathBuf>,
+    config_watches: RefCell<Vec<FileWatch>>,
     power: RefCell<Option<Source<PowerProfiles>>>,
     network: RefCell<Option<Source<Monitor>>>,
     network_model: RefCell<Model>,
@@ -319,8 +349,20 @@ impl Worker {
         session: Option<Connection>,
         out: Sender<Snapshot>,
         enable_audio: bool,
+        config_root: Option<PathBuf>,
     ) -> Rc<Self> {
         let mut state = Snapshot::default();
+        let local_account = config_root.as_ref().map(|_| Account {
+            user_name: current_login_name(),
+            icon_file: String::new(),
+        });
+        state.account = local_account.clone();
+        if let Some(root) = &config_root {
+            state.bar = crate::bar::Preferences::read(
+                &root.join("shell.conf"),
+                &root.join("services.conf"),
+            );
+        }
         if !cfg!(feature = "audio") || !enable_audio {
             state.audio = Availability::Unavailable(
                 "Native audio unavailable in this build or fixture".into(),
@@ -359,6 +401,14 @@ impl Worker {
             state: RefCell::new(state),
             last: Default::default(),
             battery: Default::default(),
+            battery_owner: Default::default(),
+            battery_power: Default::default(),
+            battery_power_call: Default::default(),
+            battery_power_match: Default::default(),
+            account: Default::default(),
+            local_account,
+            config_root,
+            config_watches: Default::default(),
             power: Default::default(),
             network: Default::default(),
             network_model: Default::default(),
@@ -406,6 +456,18 @@ impl Worker {
     }
     fn start(self: &Rc<Self>) {
         self.publish();
+        if let Some(root) = &self.config_root {
+            for path in [root.join("shell.conf"), root.join("services.conf")] {
+                let weak = Rc::downgrade(self);
+                if let Ok(watch) = FileWatch::file(&self.ev, path, move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.refresh_bar();
+                    }
+                }) {
+                    self.config_watches.borrow_mut().push(watch);
+                }
+            }
+        }
         #[cfg(feature = "audio")]
         if self.enable_audio {
             let weak = Rc::downgrade(self);
@@ -418,6 +480,7 @@ impl Worker {
         }
         if let Some(bus) = &self.system {
             self.watch(bus, UPOWER, ServiceKind::Battery);
+            self.watch(bus, lawn_clients::accounts::SERVICE, ServiceKind::Account);
             self.watch(
                 bus,
                 lawn_clients::powerprofiles::SERVICE,
@@ -473,7 +536,11 @@ impl Worker {
         let have = !owner.is_empty();
         match kind {
             ServiceKind::Battery => {
+                self.battery_owner.replace(owner.clone());
                 self.battery.replace(None);
+                self.battery_power.set(None);
+                *self.battery_power_match.borrow_mut() = Default::default();
+                *self.battery_power_call.borrow_mut() = Default::default();
                 self.update(|s| {
                     s.battery = if have {
                         Availability::Loading
@@ -491,7 +558,21 @@ impl Worker {
                         model: m,
                         _subscriptions: subscriptions,
                     }));
+                    self.watch_battery_power(owner);
                     self.update_battery();
+                }
+            }
+            ServiceKind::Account => {
+                self.account.take();
+                self.update(|s| s.account = self.local_account.clone());
+                if have {
+                    let m = UserAccount::current(&self.ev, self.system.clone());
+                    let subscriptions = vec![self.connect(&m.changed, Self::update_account)];
+                    self.account.replace(Some(Source {
+                        model: m,
+                        _subscriptions: subscriptions,
+                    }));
+                    self.update_account();
                 }
             }
             ServiceKind::Power => {
@@ -616,14 +697,99 @@ impl Worker {
             }
         }
     }
+    fn refresh_bar(&self) {
+        if let Some(root) = &self.config_root {
+            let value = crate::bar::Preferences::read(
+                &root.join("shell.conf"),
+                &root.join("services.conf"),
+            );
+            self.update(|s| s.bar = value);
+        }
+    }
+    fn update_account(&self) {
+        if let Some(source) = self.account.borrow().as_ref() {
+            let user_name = source.model.user_name();
+            let user_name = if user_name.is_empty() {
+                self.local_account
+                    .as_ref()
+                    .map_or_else(String::new, |a| a.user_name.clone())
+            } else {
+                user_name
+            };
+            let value = Account {
+                user_name,
+                icon_file: source.model.icon_file_name(),
+            };
+            self.update(|s| s.account = Some(value));
+        }
+    }
+    fn watch_battery_power(&self, owner: String) {
+        let Some(bus) = &self.system else {
+            return;
+        };
+        let proxy = bus.proxy(&owner, lawn_clients::upower::PATH, UPOWER);
+        let handle = self.ev.handle();
+        let current = owner.clone();
+        if let Ok(watch) = async_io::block_on(proxy.on_properties_changed(move |props, invalid| {
+            let changed = get::<bool>(props.get("OnBattery"));
+            if changed.is_none() && !invalid.iter().any(|name| name == "OnBattery") {
+                return;
+            }
+            let owner = current.clone();
+            handle.post(move |_| {
+                with_worker(|w| {
+                    if *w.battery_owner.borrow() != owner {
+                        return;
+                    }
+                    if let Some(value) = changed {
+                        w.battery_power.set(Some(value));
+                        w.update_battery();
+                    } else {
+                        w.refresh_battery_power();
+                    }
+                })
+            });
+        })) {
+            drop(self.battery_power_match.replace(watch));
+        }
+        self.refresh_battery_power();
+    }
+    fn refresh_battery_power(&self) {
+        let owner = self.battery_owner.borrow().clone();
+        let Some(bus) = &self.system else {
+            return;
+        };
+        if owner.is_empty() {
+            return;
+        }
+        let proxy = bus.proxy(&owner, lawn_clients::upower::PATH, UPOWER);
+        let handle = self.ev.handle();
+        drop(self.battery_power_call.replace(proxy.get_property_async(
+            "OnBattery",
+            move |reply| {
+                let value = reply.ok().and_then(|v| bool::try_from(v).ok());
+                handle.post(move |_| {
+                    with_worker(|w| {
+                        if *w.battery_owner.borrow() == owner {
+                            w.battery_power.set(value);
+                            w.update_battery();
+                        }
+                    })
+                });
+            },
+        )));
+    }
     fn update_battery(&self) {
         if let Some(source) = self.battery.borrow().as_ref() {
             let m = &source.model;
-            let value = if m.is_ready() {
+            let mut value = if m.is_ready() {
                 battery_from(&m.properties())
             } else {
                 Availability::Loading
             };
+            if let Availability::Ready(b) = &mut value {
+                b.on_battery = self.battery_power.get();
+            }
             self.update(|s| s.battery = value);
         }
     }
@@ -663,10 +829,25 @@ impl Worker {
                         });
                     }
 
+                    let devices = s.devices();
+                    let wired = devices
+                        .iter()
+                        .any(|d| s.device_type(d) == 1 && s.device_state(d) == 100);
+                    let hotspot = devices.iter().any(|d| {
+                        s.device_type(d) == 2
+                            && s.device_state(d) == 100
+                            && get::<u32>(s.property(d.as_str(), WIRELESS, "Mode")) == Some(3)
+                    });
+                    let wireless_signal =
+                        choices.iter().filter(|n| n.active).map(|n| n.signal).max();
                     Availability::Ready(Network {
                         owner: s.owner.clone(),
                         wifi: get(s.manager("WirelessEnabled")),
                         hardware_wifi: get(s.manager("WirelessHardwareEnabled")),
+                        wired_available: s.enabled_connections().wired_available,
+                        wired,
+                        hotspot,
+                        wireless_signal,
                         active,
                         choices,
                     })
@@ -746,6 +927,7 @@ impl Worker {
                 Availability::Ready(AppearanceState {
                     dark: m.dark_mode(),
                     icon_theme: m.icon_theme(),
+                    font_family: m.font_family(),
                 })
             } else {
                 Availability::Unavailable("Appearance settings unavailable".into())
@@ -977,6 +1159,40 @@ async fn read_brightness(
         unavailable,
     })
 }
+// Source AppMenusView uses the logged-in Unix account to choose the real
+// Framework fallback avatar color. This is not an authorization identity.
+fn current_login_name() -> String {
+    let mut buffer = vec![0u8; 16_384];
+    loop {
+        let mut pw = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut result = std::ptr::null_mut();
+        // SAFETY: getuid has no prerequisites; passwd, result and buffer
+        // are writable for the duration of getpwuid_r.
+        let code = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                pw.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if code == 0 {
+            return if result.is_null() {
+                String::new()
+            } else {
+                // SAFETY: result is a live passwd record backed by buffer.
+                unsafe { std::ffi::CStr::from_ptr((*result).pw_name) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+        };
+        if code != libc::ERANGE || buffer.len() >= 1024 * 1024 {
+            return String::new();
+        }
+        buffer.resize(buffer.len() * 2, 0);
+    }
+}
 fn get<T: TryFrom<Variant>>(value: Option<&Variant>) -> Option<T> {
     T::try_from(value?.try_clone().ok()?).ok()
 }
@@ -992,6 +1208,7 @@ fn battery_from(props: &VariantMap) -> Availability<Battery> {
         Availability::Ready(Battery {
             percent: p.round() as u8,
             state: get(props.get("State")),
+            on_battery: None,
         })
     } else {
         Availability::Unavailable(if present == Some(false) {
@@ -1032,7 +1249,8 @@ mod tests {
             battery_from(&p),
             Availability::Ready(Battery {
                 percent: 53,
-                state: None
+                state: None,
+                on_battery: None,
             })
         );
     }
@@ -1138,7 +1356,7 @@ mod tests {
     }
     #[test]
     fn isolated_no_bus_worker_emits_unavailable_and_stops() {
-        let svc = Services::launch(|| (None, None), false);
+        let svc = Services::launch(|| (None, None), false, None);
         let state = async_io::block_on(async {
             futures_lite::future::or(async { svc.updates.recv().await.ok() }, async {
                 async_io::Timer::after(std::time::Duration::from_secs(3)).await;

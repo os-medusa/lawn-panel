@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Pointer-only upper-panel controls, backed by shared Framework snapshots.
+use crate::symbols::{Network as NetworkSymbol, PowerProfile, Symbol, Volume, control_glyph};
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px, rgb,
+    AnyElement, App, Bounds, BoxShadow, Context, DispatchPhase, Div, Entity, FontWeight,
+    HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, canvas, div, fill, point, px, rgb, rgba, size,
 };
 #[cfg(feature = "tray")]
 use lawn_panel::tray;
@@ -149,51 +153,319 @@ pub fn sync_toolkit_theme(palette: Palette, snapshot: &Snapshot, cx: &mut App) {
     } else {
         Theme::light()
     };
-    if let Availability::Ready(a) = &snapshot.appearance
-        && !a.icon_theme.is_empty()
-    {
-        theme.icon_theme = a.icon_theme.clone();
+    if let Availability::Ready(a) = &snapshot.appearance {
+        if !a.icon_theme.is_empty() {
+            theme.icon_theme = a.icon_theme.clone();
+        }
+        if !a.font_family.is_empty() {
+            theme.font_family = a.font_family.clone();
+        }
     }
     if Theme::current(cx) != &theme {
         Theme::set_current(theme, cx);
     }
 }
-pub fn compact_labels(state: &Snapshot) -> String {
-    let wifi = match &state.network {
-        Availability::Ready(n) if n.wifi == Some(true) => "Wi-Fi on",
-        Availability::Ready(n) if n.wifi == Some(false) => "Wi-Fi off",
-        _ => "Network —",
-    };
-    let bt = match &state.bluetooth {
-        Availability::Ready(b) if b.enabled => "BT on",
-        Availability::Ready(_) => "BT off",
-        _ => "BT —",
-    };
-    let battery = match &state.battery {
-        Availability::Ready(b) => format!("{}%", b.percent),
-        Availability::Loading => "Battery …".into(),
-        Availability::Unavailable(_) => "Battery —".into(),
-    };
-    let audio = match &state.audio {
-        Availability::Ready(a) if a.muted => "Muted".into(),
-        Availability::Ready(a) => format!("Vol {}%", a.percent),
-        _ => "Sound —".into(),
-    };
-    format!("{audio} · {wifi} · {bt} · {battery}")
+// Visual geometry follows Cutefish Compositor's shell/controlcenter,
+// status_panel, and osd/level_track at b9331feaf41b332672d4f0d4302056552a5a8323
+// (Copyright 2026 Reion Wong, BSD-3-Clause). This is a GPUI implementation,
+// not a copy of the original widgets or a claim of native glass rendering.
+const OVERVIEW_WIDTH: f32 = 330.;
+const DETAIL_WIDTH: f32 = 320.;
+const PANEL_RADIUS: f32 = 16.;
+const TILE_RADIUS: f32 = 12.;
+const TILE_HEIGHT: f32 = 56.;
+const OVERVIEW_GAP: f32 = 10.;
+const DETAIL_PADDING: f32 = 16.;
+const CONTENT_PADDING: f32 = 12.;
+const HEADER_HEIGHT: f32 = 28.;
+const ROW_HEIGHT: f32 = 36.;
+const ROW_GAP: f32 = 2.;
+const BADGE_SIZE: f32 = 28.;
+const GLYPH_SIZE: f32 = 16.;
+const LEVEL_HEIGHT: f32 = 22.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlPage {
+    Overview,
+    Network,
+    Ethernet,
+    Bluetooth,
+    Sound,
+    Battery,
+    Brightness,
+}
+impl ControlPage {
+    pub const fn width(self) -> f32 {
+        if matches!(self, Self::Overview) {
+            OVERVIEW_WIDTH
+        } else {
+            DETAIL_WIDTH
+        }
+    }
+    pub fn recommended_height(self, state: &Snapshot) -> f32 {
+        let detail = match self {
+            Self::Overview => {
+                let rows = connection_cards(state).div_ceil(2);
+                let mut heights = vec![TILE_HEIGHT; rows];
+                if let Availability::Ready(b) = &state.brightness
+                    && !b.displays.is_empty()
+                {
+                    heights.push(if b.displays.len() == 1 {
+                        68.
+                    } else {
+                        TILE_HEIGHT
+                    });
+                }
+                if matches!(&state.audio, Availability::Ready(_)) {
+                    heights.push(68.); // source titled slider 12+label+6+22+12
+                }
+                let content = heights.iter().sum::<f32>()
+                    + heights.len().saturating_sub(1) as f32 * OVERVIEW_GAP;
+                return (2. * OVERVIEW_GAP
+                    + content
+                    + if state.error.is_some() { 24. } else { 0. })
+                .clamp(86., 560.);
+            }
+            Self::Network => match &state.network {
+                Availability::Ready(n) if n.wifi == Some(true) => {
+                    28. + n.choices.len().min(20) as f32 * (ROW_HEIGHT + ROW_GAP)
+                        + if n.hotspot { ROW_HEIGHT } else { 0. }
+                }
+                _ => 22.,
+            },
+            Self::Ethernet => 30.,
+            Self::Bluetooth => match &state.bluetooth {
+                Availability::Ready(b) if b.enabled => {
+                    b.paired.len().min(32) as f32 * (ROW_HEIGHT + ROW_GAP) + 20.
+                }
+                _ => 22.,
+            },
+            Self::Sound => 116.,
+            Self::Battery => match &state.power {
+                Availability::Ready(p) => {
+                    70. + p.profiles.len().min(8) as f32 * (ROW_HEIGHT + ROW_GAP)
+                }
+                _ => 65.,
+            },
+            Self::Brightness => match &state.brightness {
+                Availability::Ready(b) => {
+                    (b.displays.len().max(1) + b.unavailable.len()) as f32 * 70.
+                }
+                _ => 30.,
+            },
+        };
+        // Direct status panels use content height up to the actual available
+        // display room. The native popup is repositioned as the list changes.
+        (2. * CONTENT_PADDING + HEADER_HEIGHT + 8. + detail + 38.).clamp(120., 560.)
+    }
+    const fn title(self) -> &'static str {
+        match self {
+            Self::Overview => "Control Center",
+            Self::Network => "Wi-Fi",
+            Self::Ethernet => "Ethernet",
+            Self::Bluetooth => "Bluetooth",
+            Self::Sound => "Sound",
+            Self::Battery => "Battery",
+            Self::Brightness => "Display",
+        }
+    }
+    const fn settings(self) -> Option<(&'static str, Page)> {
+        match self {
+            Self::Overview => None,
+            Self::Network => Some(("Wi-Fi Settings", Page::Wlan)),
+            Self::Ethernet => Some(("Ethernet Settings", Page::Ethernet)),
+            Self::Bluetooth => Some(("Bluetooth Settings", Page::Bluetooth)),
+            Self::Sound => Some(("Sound Settings", Page::Sound)),
+            Self::Battery => Some(("Battery Settings", Page::Battery)),
+            Self::Brightness => Some(("Display Settings", Page::Display)),
+        }
+    }
+}
+
+fn connections(state: &Snapshot) -> (bool, bool, bool) {
+    let wifi = matches!(&state.network, Availability::Ready(n) if n.wifi.is_some());
+    let bluetooth = matches!(&state.bluetooth, Availability::Ready(_));
+    // The original hides the Ethernet card when Wi-Fi and Bluetooth are
+    // both present. Do not infer an Ethernet device from a connection name.
+    let ethernet = matches!(&state.network, Availability::Ready(n) if n.wired_available)
+        && !(wifi && bluetooth);
+    (wifi, ethernet, bluetooth)
+}
+fn connection_cards(state: &Snapshot) -> usize {
+    let (wifi, ethernet, bluetooth) = connections(state);
+    usize::from(wifi) + usize::from(ethernet) + usize::from(bluetooth)
+}
+
+#[derive(Clone, Copy)]
+struct PopupStyle {
+    palette: Palette,
+    surface: u32,
+    ink: u32,
+    secondary: u32,
+    accent: u32,
+    tile: u32,
+    inactive_badge: u32,
+    hover: u32,
+}
+impl PopupStyle {
+    fn new(palette: Palette, cx: &App) -> Self {
+        // panel_style.cpp: statusSurfaceColor, tileColor and row badge colors.
+        // Without a compositor glass API the source tint composition is
+        // represented by these opaque surface tones, not a fake blur.
+        let colors = palette.colors();
+        let dark = palette == Palette::Dark;
+        Self {
+            palette,
+            surface: if dark { 0x242529 } else { 0xfafafc },
+            ink: colors.foreground,
+            secondary: if dark { 0x999999 } else { colors.secondary },
+            accent: lawn_toolkit::ui::theme::Theme::current(cx).highlight.argb() & 0xffffff,
+            tile: if dark { 0xffffff1f } else { 0xffffff8c },
+            inactive_badge: if dark { 0xffffff29 } else { 0x0000001f },
+            hover: if dark { 0xffffff26 } else { 0x0000001a },
+        }
+    }
+    fn badge(self, symbol: Symbol, active: bool) -> Div {
+        let glyph = control_glyph(
+            symbol,
+            rgb(if active { 0xffffff } else { self.ink }),
+            GLYPH_SIZE,
+            GLYPH_SIZE,
+        );
+        div()
+            .size(px(BADGE_SIZE))
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(if active {
+                rgb(self.accent)
+            } else {
+                rgba(self.inactive_badge)
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(glyph)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LevelTarget {
+    Brightness {
+        owner: String,
+        id: String,
+    },
+    #[cfg(feature = "audio")]
+    Volume {
+        generation: u64,
+        id: u32,
+        serial: String,
+    },
+}
+impl LevelTarget {
+    fn current(&self, state: &Snapshot) -> Option<u16> {
+        match self {
+            Self::Brightness { owner, id } => match &state.brightness {
+                Availability::Ready(b) if b.owner == *owner => b
+                    .displays
+                    .iter()
+                    .find(|d| d.id == *id)
+                    .map(|d| d.percent as u16),
+                _ => None,
+            },
+            #[cfg(feature = "audio")]
+            Self::Volume {
+                generation,
+                id,
+                serial,
+            } => match &state.audio {
+                Availability::Ready(a)
+                    if a.writable
+                        && a.generation == *generation
+                        && a.id == *id
+                        && a.serial == *serial =>
+                {
+                    Some(a.percent)
+                }
+                _ => None,
+            },
+        }
+    }
+    fn command(&self, state: &Snapshot, value: u16) -> Option<Command> {
+        self.current(state)?;
+        Some(match self {
+            Self::Brightness { owner, id } => Command::Brightness {
+                owner: owner.clone(),
+                id: id.clone(),
+                percent: value.clamp(1, 100) as u8,
+            },
+            #[cfg(feature = "audio")]
+            Self::Volume {
+                generation,
+                id,
+                serial,
+            } => Command::AudioVolume {
+                generation: *generation,
+                id: *id,
+                serial: serial.clone(),
+                percent: value.min(100),
+            },
+        })
+    }
+    fn minimum(&self) -> u16 {
+        match self {
+            Self::Brightness { .. } => 1,
+            #[cfg(feature = "audio")]
+            Self::Volume { .. } => 0,
+        }
+    }
+}
+
+// LevelSlider::dragTo and LevelTrack::knobRect: the pointer is relative to the
+// actual laid out track, whose knob diameter is the track height.
+fn level_percent(x: f32, width: f32, height: f32, minimum: u16) -> Option<u16> {
+    let travel = width - height;
+    if !travel.is_finite() || travel <= 0. || !x.is_finite() || minimum > 100 {
+        return None;
+    }
+    let fraction = ((x - height * 0.5) / travel).clamp(0., 1.);
+    Some((minimum as f32 + fraction * (100 - minimum) as f32).round() as u16)
+}
+#[derive(Clone)]
+struct LevelDrag {
+    target: LevelTarget,
+    value: u16,
+    last_sent: Option<u16>,
+    last_at: std::time::Instant,
 }
 pub struct QuickSettings {
     state: Entity<LiveState>,
     palette: Palette,
+    root_page: ControlPage,
+    page: ControlPage,
+    requested_size: Option<(f32, f32)>,
+    drag: Option<LevelDrag>,
     settings_available: bool,
     error: Option<String>,
     _observe: Subscription,
 }
 impl QuickSettings {
     pub fn new(state: Entity<LiveState>, palette: Palette, cx: &mut Context<Self>) -> Self {
+        Self::for_page(state, palette, ControlPage::Overview, cx)
+    }
+    pub fn for_page(
+        state: Entity<LiveState>,
+        palette: Palette,
+        page: ControlPage,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
             state,
             palette,
+            root_page: page,
+            page,
+            requested_size: None,
+            drag: None,
             settings_available: settings::installed(),
             error: None,
             _observe: observe,
@@ -202,9 +474,14 @@ impl QuickSettings {
     fn request(&mut self, cmd: Command, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| s.request(cmd, cx))
     }
-    fn settings(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.error = settings::launch(page).err().map(|e| e.to_string());
-        cx.notify();
+    fn settings(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        match settings::launch(page) {
+            Ok(()) => window.remove_window(),
+            Err(e) => {
+                self.error = Some(e.to_string());
+                cx.notify();
+            }
+        }
     }
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
         if self.palette != palette {
@@ -212,6 +489,971 @@ impl QuickSettings {
             cx.notify();
         }
     }
+    fn go(&mut self, page: ControlPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            window.release_pointer();
+        }
+        self.page = page;
+        self.request_size(window, cx);
+        cx.notify();
+    }
+    fn request_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &self.state.read(cx).snapshot;
+        let width = self.root_page.width();
+        let room = window
+            .display(cx)
+            .map(|d| (f32::from(d.bounds().size.height) - 32. - 12.).max(90.))
+            .unwrap_or(560.);
+        let height = self.page.recommended_height(state).min(room);
+        let requested = (width, height);
+        // xdg_popup.reposition is asynchronous: issue one new request per
+        // actual content change, not one per frame waiting for configure.
+        if self.requested_size.replace(requested) != Some(requested)
+            && window.viewport_size() != size(px(width), px(height))
+        {
+            window.resize(size(px(width), px(height)));
+        }
+    }
+    fn move_level(
+        &mut self,
+        target: &LevelTarget,
+        value: u16,
+        final_value: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.drag.as_mut().filter(|drag| drag.target == *target) else {
+            return;
+        };
+        drag.value = value;
+        // Keep pointer feedback immediate, coalesce real requests on a long
+        // drag; the authoritative framework validates exact owner/id/serial.
+        let now = std::time::Instant::now();
+        if drag.last_sent == Some(value)
+            || (!final_value
+                && drag.last_sent.is_some()
+                && now.duration_since(drag.last_at).as_millis() < 33)
+        {
+            cx.notify();
+            return;
+        }
+        drag.last_sent = Some(value);
+        drag.last_at = now;
+        let cmd = target.command(&self.state.read(cx).snapshot, value);
+        if let Some(cmd) = cmd {
+            self.request(cmd, cx);
+        }
+        #[cfg(feature = "audio")]
+        if let LevelTarget::Volume {
+            generation,
+            id,
+            serial,
+        } = target
+        {
+            let mute = match &self.state.read(cx).snapshot.audio {
+                Availability::Ready(a)
+                    if target.current(&self.state.read(cx).snapshot).is_some()
+                        && a.muted != (value == 0) =>
+                {
+                    Some(value == 0)
+                }
+                _ => None,
+            };
+            // The source slider unmutes on a positive level, mutes at zero.
+            if let Some(muted) = mute {
+                self.request(
+                    Command::AudioMuted {
+                        generation: *generation,
+                        id: *id,
+                        serial: serial.clone(),
+                        muted,
+                    },
+                    cx,
+                );
+            }
+        }
+        cx.notify();
+    }
+    fn level(
+        &self,
+        target: Option<LevelTarget>,
+        value: u16,
+        symbol: Symbol,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let value = self
+            .drag
+            .as_ref()
+            .filter(|d| target.as_ref() == Some(&d.target))
+            .map_or(value, |d| d.value);
+        let weak = cx.entity().downgrade();
+        let dark = style.palette == Palette::Dark;
+        let enabled = target.is_some();
+        let minimum = target.as_ref().map_or(0, LevelTarget::minimum);
+        let fraction = (value.clamp(minimum, 100) - minimum) as f32 / (100 - minimum) as f32;
+        let track = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |b, hit, window, _cx| {
+                let w = f32::from(b.size.width);
+                let h = f32::from(b.size.height);
+                if !w.is_finite() || w <= h || h <= 0. {
+                    return;
+                }
+                // LevelTrack sunken colors in compositor_colors.cpp:32-35.
+                let r = px(h * 0.5);
+                let outline = rgba(if dark { 0x00000066 } else { 0x0000001a });
+                let hair =
+                    px((window.scale_factor().round().max(1.)) / window.scale_factor().max(1.));
+                let fill_width = h + (w - h) * fraction;
+                let filled = Bounds::new(b.origin, size(px(fill_width), px(h)));
+                let knob = Bounds::new(
+                    point(b.origin.x + px(fill_width - h), b.origin.y),
+                    size(px(h), px(h)),
+                );
+                window.paint_quad(
+                    fill(b, rgba(if dark { 0x0000004d } else { 0x00000014 }))
+                        .corner_radii(r)
+                        .border_widths(hair)
+                        .border_color(outline),
+                );
+                window.paint_quad(
+                    fill(filled, rgb(0xffffff))
+                        .corner_radii(r)
+                        .border_widths(hair)
+                        .border_color(outline),
+                );
+                let scale = window.scale_factor().max(1.);
+                window.paint_drop_shadows(
+                    knob,
+                    r.into(),
+                    &[BoxShadow::new(
+                        px(0.),
+                        px(0.),
+                        rgba(if dark { 0x0000004d } else { 0x0000001f }).into(),
+                    )
+                    .blur_radius(px((3. * scale + 1.) / 3.3333 / scale))],
+                );
+                window.paint_quad(
+                    fill(knob, rgb(0xffffff))
+                        .corner_radii(r)
+                        .border_widths(hair)
+                        .border_color(rgba(if dark { 0x0000004d } else { 0x00000014 })),
+                );
+                let Some(target) = target else { return };
+                let Some(entity) = weak.upgrade() else {
+                    return;
+                };
+                let target1 = target.clone();
+                let e = entity.downgrade();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble
+                        || event.button != MouseButton::Left
+                        || !hit.is_hovered(window)
+                    {
+                        return;
+                    }
+                    if let Some(value) =
+                        level_percent(f32::from(event.position.x - b.origin.x), w, h, minimum)
+                    {
+                        let _ = e.update(cx, |s, cx| {
+                            if target1.current(&s.state.read(cx).snapshot).is_none() {
+                                return;
+                            }
+                            window.capture_pointer(hit.id);
+                            s.drag = Some(LevelDrag {
+                                target: target1.clone(),
+                                value,
+                                last_sent: None,
+                                last_at: std::time::Instant::now(),
+                            });
+                            s.move_level(&target1, value, false, cx);
+                            cx.stop_propagation();
+                        });
+                    }
+                });
+                let e = entity.downgrade();
+                let target2 = target.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let _ = e.update(cx, |s, cx| {
+                        if !s.drag.as_ref().is_some_and(|d| d.target == target2) {
+                            return;
+                        }
+                        if target2.current(&s.state.read(cx).snapshot).is_none() {
+                            s.drag.take();
+                            window.release_pointer();
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(value) =
+                            level_percent(f32::from(event.position.x - b.origin.x), w, h, minimum)
+                        {
+                            s.move_level(&target2, value, false, cx);
+                            cx.stop_propagation();
+                        }
+                    });
+                });
+                let e = entity.downgrade();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture || event.button != MouseButton::Left {
+                        return;
+                    }
+                    let _ = e.update(cx, |s, cx| {
+                        if !s.drag.as_ref().is_some_and(|d| d.target == target) {
+                            return;
+                        }
+                        if let Some(value) =
+                            level_percent(f32::from(event.position.x - b.origin.x), w, h, minimum)
+                        {
+                            s.move_level(&target, value, true, cx);
+                        }
+                        s.drag.take();
+                        window.release_pointer();
+                        cx.notify();
+                        cx.stop_propagation();
+                    });
+                });
+            },
+        )
+        .size_full();
+        div()
+            .relative()
+            .w_full()
+            .h(px(LEVEL_HEIGHT))
+            .opacity(if enabled { 1. } else { 0.5 })
+            .child(track)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(4.))
+                    .top(px(4.))
+                    .size(px(14.))
+                    .child(control_glyph(symbol, rgba(0x383838b3), 14., 14.)),
+            )
+            .into_any_element()
+    }
+    fn link(
+        &self,
+        title: &'static str,
+        page: Page,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut link = div()
+            .id(format!("settings:{}", page.module()))
+            .h(px(30.))
+            .flex()
+            .items_center()
+            .rounded(px(10.))
+            .px(px(6.))
+            .child(title);
+        if self.settings_available {
+            link = link
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgba(style.hover)))
+                .on_click(cx.listener(move |s, _, w, cx| s.settings(page, w, cx)));
+        } else {
+            link = link.text_color(rgb(style.secondary));
+        }
+        link.into_any_element()
+    }
+    #[allow(clippy::too_many_arguments)] // source visual fields and independent click targets
+    fn module_card(
+        &self,
+        page: ControlPage,
+        title: &str,
+        status: String,
+        symbol: Symbol,
+        active: bool,
+        toggle: Option<Command>,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // CardItem uses a 28px disc; the disc toggles, the text/chevron opens
+        // details. Sibling hit targets avoid a double action on one click.
+        let badge = style.badge(symbol, active);
+        let badge = if let Some(cmd) = toggle {
+            badge
+                .id(format!("toggle:{page:?}"))
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, cx| s.request(cmd.clone(), cx)))
+                .into_any_element()
+        } else {
+            badge
+                .id(format!("open-icon:{page:?}"))
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, w, cx| s.go(page, w, cx)))
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .h(px(TILE_HEIGHT))
+            .px(px(12.))
+            .rounded(px(TILE_RADIUS))
+            .bg(rgba(style.tile))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(badge)
+            .child(
+                div()
+                    .id(format!("details:{page:?}"))
+                    .flex_1()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(12.)).truncate().child(title.to_owned()))
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(rgb(style.secondary))
+                                    .truncate()
+                                    .child(status),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(rgb(style.secondary))
+                            .child("›"),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| s.go(page, w, cx))),
+            )
+    }
+    fn slider_card(
+        &self,
+        page: ControlPage,
+        title: &str,
+        detail: String,
+        level: AnyElement,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div()
+            .rounded(px(TILE_RADIUS))
+            .bg(rgba(style.tile))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id(format!("slider-detail:{page:?}"))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .child(div().text_size(px(12.)).child(title.to_owned()))
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(rgb(style.secondary))
+                            .child(detail),
+                    )
+                    .child(div().text_color(rgb(style.secondary)).child("›"))
+                    .on_click(cx.listener(move |s, _, w, cx| s.go(page, w, cx))),
+            )
+            .child(level)
+    }
+    fn overview(&self, state: &Snapshot, style: PopupStyle, cx: &mut Context<Self>) -> Div {
+        let (wifi, ethernet, bluetooth) = connections(state);
+        let mut cards = vec![];
+        if let Availability::Ready(n) = &state.network {
+            if wifi {
+                let checked = n.wifi == Some(true) && n.hardware_wifi != Some(false);
+                let name = n.choices.iter().find(|x| x.active).map(|x| x.name.clone());
+                let status = if checked {
+                    name.unwrap_or_else(|| "On".into())
+                } else {
+                    "Off".into()
+                };
+                let action = n
+                    .wifi
+                    .filter(|_| n.hardware_wifi != Some(false))
+                    .map(|enabled| Command::Wifi {
+                        owner: n.owner.clone(),
+                        enabled: !enabled,
+                    });
+                let network = if checked {
+                    if n.hotspot {
+                        NetworkSymbol::Hotspot
+                    } else {
+                        NetworkSymbol::Signal(n.wireless_signal.unwrap_or(0))
+                    }
+                } else {
+                    NetworkSymbol::Disabled
+                };
+                cards.push(self.module_card(
+                    ControlPage::Network,
+                    "Wi-Fi",
+                    status,
+                    Symbol::Network(network),
+                    checked,
+                    action,
+                    style,
+                    cx,
+                ));
+            }
+            if ethernet {
+                cards.push(
+                    self.module_card(
+                        ControlPage::Ethernet,
+                        "Ethernet",
+                        if n.wired {
+                            "Connected"
+                        } else {
+                            "Not connected"
+                        }
+                        .into(),
+                        Symbol::Network(NetworkSymbol::Wired),
+                        n.wired,
+                        None,
+                        style,
+                        cx,
+                    ),
+                );
+            }
+        }
+        if bluetooth && let Availability::Ready(b) = &state.bluetooth {
+            cards.push(self.module_card(
+                ControlPage::Bluetooth,
+                "Bluetooth",
+                if b.enabled { "On" } else { "Off" }.into(),
+                Symbol::Bluetooth { enabled: b.enabled },
+                b.enabled,
+                Some(Command::Bluetooth {
+                    enabled: !b.enabled,
+                }),
+                style,
+                cx,
+            ));
+        }
+        let mut content = div().flex().flex_col().gap(px(OVERVIEW_GAP));
+        let mut cards = cards.into_iter();
+        while let Some(first) = cards.next() {
+            let mut row = div().flex().gap(px(OVERVIEW_GAP)).child(first);
+            if let Some(second) = cards.next() {
+                row = row.child(second);
+            }
+            content = content.child(row);
+        }
+        if let Availability::Ready(b) = &state.brightness
+            && !b.displays.is_empty()
+        {
+            if b.displays.len() == 1 {
+                let d = &b.displays[0];
+                let level = self.level(
+                    Some(LevelTarget::Brightness {
+                        owner: b.owner.clone(),
+                        id: d.id.clone(),
+                    }),
+                    d.percent as u16,
+                    Symbol::Brightness,
+                    style,
+                    cx,
+                );
+                content = content.child(self.slider_card(
+                    ControlPage::Brightness,
+                    "Display",
+                    d.id.clone(),
+                    level,
+                    style,
+                    cx,
+                ));
+            } else {
+                // Never invent an average or drive all physical displays
+                // implicitly: the detail contains one real slider per output.
+                content = content.child(self.module_card(
+                    ControlPage::Brightness,
+                    "Display",
+                    format!("{} displays", b.displays.len()),
+                    Symbol::Brightness,
+                    false,
+                    None,
+                    style,
+                    cx,
+                ));
+            }
+        }
+        if let Availability::Ready(a) = &state.audio {
+            #[cfg(feature = "audio")]
+            let target = a.writable.then(|| LevelTarget::Volume {
+                generation: a.generation,
+                id: a.id,
+                serial: a.serial.clone(),
+            });
+            #[cfg(not(feature = "audio"))]
+            let target = None;
+            let level = self.level(
+                target,
+                a.percent,
+                volume_symbol(a.percent, a.muted),
+                style,
+                cx,
+            );
+            content = content.child(self.slider_card(
+                ControlPage::Sound,
+                "Sound",
+                if a.muted {
+                    "Muted".into()
+                } else {
+                    format!("{}%", a.percent)
+                },
+                level,
+                style,
+                cx,
+            ));
+        }
+        if !wifi
+            && !ethernet
+            && !bluetooth
+            && !matches!(&state.brightness,Availability::Ready(b) if !b.displays.is_empty())
+            && !matches!(&state.audio, Availability::Ready(_))
+        {
+            content = content.child(
+                div()
+                    .text_color(rgb(style.secondary))
+                    .p(px(12.))
+                    .child("No control services available"),
+            );
+        }
+        content
+    }
+    fn switch(
+        &self,
+        id: &'static str,
+        enabled: bool,
+        command: Option<Command>,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let switch = div()
+            .w(px(38.))
+            .h(px(20.))
+            .rounded_full()
+            .p(px(2.))
+            .bg(if enabled {
+                rgb(style.accent)
+            } else {
+                rgba(style.inactive_badge)
+            })
+            .flex()
+            .when(enabled, |s| s.justify_end())
+            .items_center()
+            .child(div().size(px(16.)).rounded_full().bg(rgb(0xffffff)));
+        if let Some(cmd) = command {
+            switch
+                .id(id)
+                .cursor_pointer()
+                .on_click(cx.listener(move |s, _, _, cx| s.request(cmd.clone(), cx)))
+                .into_any_element()
+        } else {
+            switch.opacity(0.55).into_any_element()
+        }
+    }
+    #[allow(clippy::too_many_arguments)] // source row model and exact service action
+    fn detail_row(
+        &self,
+        id: String,
+        symbol: Option<Symbol>,
+        title: String,
+        detail: Option<String>,
+        active: bool,
+        command: Option<Command>,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let label = div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .when(active, |s| s.font_weight(FontWeight::SEMIBOLD))
+                    .truncate()
+                    .child(title),
+            )
+            .children(detail.filter(|s| !s.is_empty()).map(|d| {
+                div()
+                    .text_size(px(10.))
+                    .text_color(rgb(style.secondary))
+                    .truncate()
+                    .child(d)
+            }));
+        let row = div()
+            .h(px(ROW_HEIGHT))
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .rounded(px(10.))
+            .children(symbol.map(|icon| style.badge(icon, active)))
+            .child(label);
+        if let Some(cmd) = command {
+            row.id(id)
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgba(style.hover)))
+                .on_click(cx.listener(move |s, _, _, cx| s.request(cmd.clone(), cx)))
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+    fn detail(&self, state: &Snapshot, style: PopupStyle, cx: &mut Context<Self>) -> Div {
+        let mut content = div().flex().flex_col().gap(px(8.));
+        let mut header = div().h(px(HEADER_HEIGHT)).flex().items_center().gap(px(8.));
+        if self.root_page == ControlPage::Overview {
+            header = header.child(
+                div()
+                    .id("control-back")
+                    .cursor_pointer()
+                    .text_size(px(17.))
+                    .child("‹")
+                    .on_click(cx.listener(|s, _, w, cx| s.go(ControlPage::Overview, w, cx))),
+            );
+        }
+        header = header.child(div().flex_1().text_size(px(14.)).child(self.page.title()));
+        if self.page == ControlPage::Network
+            && let Availability::Ready(n) = &state.network
+            && let Some(on) = n.wifi
+        {
+            header = header.child(self.switch(
+                "wifi-switch",
+                on,
+                (n.hardware_wifi != Some(false)).then(|| Command::Wifi {
+                    owner: n.owner.clone(),
+                    enabled: !on,
+                }),
+                style,
+                cx,
+            ));
+        }
+        if self.page == ControlPage::Bluetooth
+            && let Availability::Ready(b) = &state.bluetooth
+        {
+            header = header.child(self.switch(
+                "bluetooth-switch",
+                b.enabled,
+                Some(Command::Bluetooth {
+                    enabled: !b.enabled,
+                }),
+                style,
+                cx,
+            ));
+        }
+        if matches!(self.page, ControlPage::Battery)
+            && let Availability::Ready(b) = &state.battery
+        {
+            header = header.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(style.secondary))
+                    .child(format!("{}%", b.percent)),
+            );
+        }
+        content = content.child(header);
+        let message = |s: String| {
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(style.secondary))
+                .child(s)
+        };
+        let separator = || div().h(px(1.)).bg(rgba(style.hover));
+        match self.page {
+            ControlPage::Network => {
+                if let Availability::Ready(n) = &state.network {
+                    if n.hardware_wifi == Some(false) {
+                        content = content.child(message("Wi-Fi hardware disabled".into()));
+                    }
+                    if n.wifi == Some(true) {
+                        content = content.child(separator());
+                        if n.hotspot {
+                            content = content.child(self.detail_row(
+                                "wifi-hotspot".into(),
+                                Some(Symbol::Network(NetworkSymbol::Hotspot)),
+                                "Hotspot".into(),
+                                Some("Active".into()),
+                                true,
+                                None,
+                                style,
+                                cx,
+                            ));
+                        }
+                        let owner = n.owner.clone();
+                        content = content.child(
+                            div()
+                                .id("wifi-scan")
+                                .text_size(px(12.))
+                                .cursor_pointer()
+                                .child("Scan Wi-Fi")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.request(
+                                        Command::WifiScan {
+                                            owner: owner.clone(),
+                                        },
+                                        cx,
+                                    )
+                                })),
+                        );
+                        let mut rows = div().flex().flex_col().gap(px(ROW_GAP));
+                        for choice in n.choices.iter().take(20) {
+                            let saved = !choice.profile.is_empty() && choice.profile != "/";
+                            let command =
+                                (saved && (choice.active || choice.can_activate)).then(|| {
+                                    Command::WifiConnection {
+                                        owner: n.owner.clone(),
+                                        key: choice.key.clone(),
+                                        connect: !choice.active,
+                                    }
+                                });
+                            let detail = if !saved {
+                                Some("Join in Settings".to_owned())
+                            } else if choice.access_point.is_empty() || choice.access_point == "/" {
+                                Some("Signal unavailable".into())
+                            } else {
+                                None
+                            };
+                            rows = rows.child(self.detail_row(
+                                format!("wifi:{}", choice.key),
+                                Some(Symbol::Network(NetworkSymbol::Signal(choice.signal))),
+                                choice.name.clone(),
+                                detail,
+                                choice.active,
+                                command,
+                                style,
+                                cx,
+                            ));
+                        }
+                        content = content.child(rows);
+                    } else if n.wifi.is_none() {
+                        content = content.child(message("No Wi-Fi adapter".into()));
+                    }
+                } else {
+                    content = content.child(message(unavailable(&state.network)));
+                }
+            }
+            ControlPage::Ethernet => {
+                if let Availability::Ready(n) = &state.network {
+                    let status = if !n.wired_available {
+                        "No Ethernet device"
+                    } else if n.wired {
+                        "Connected"
+                    } else {
+                        "Not connected"
+                    };
+                    content = content.child(message(status.into()));
+                } else {
+                    content = content.child(message(unavailable(&state.network)));
+                }
+            }
+            ControlPage::Bluetooth => {
+                if let Availability::Ready(b) = &state.bluetooth {
+                    if !b.error.is_empty() {
+                        content = content.child(message(b.error.clone()));
+                    }
+                    if b.enabled {
+                        content = content.child(separator());
+                        let mut rows = div().flex().flex_col().gap(px(ROW_GAP));
+                        for device in &b.paired {
+                            let command = (!device.busy).then(|| Command::BluetoothDevice {
+                                path: device.path.clone(),
+                                connect: !device.connected,
+                            });
+                            rows = rows.child(self.detail_row(
+                                format!("bt:{}", device.path),
+                                Some(Symbol::Bluetooth { enabled: true }),
+                                device.name.clone(),
+                                device.busy.then(|| "Connecting…".into()),
+                                device.connected,
+                                command,
+                                style,
+                                cx,
+                            ));
+                        }
+                        content = content.child(rows);
+                    }
+                } else {
+                    content = content.child(message(unavailable(&state.bluetooth)));
+                }
+            }
+            ControlPage::Battery => {
+                if let Availability::Ready(b) = &state.battery {
+                    // State is the actual UPower enum; no fabricated source or ETA.
+                    let charge = match b.state {
+                        Some(1) => "Charging",
+                        Some(2) => "Discharging",
+                        Some(4) => "Fully charged",
+                        _ => "Battery status unavailable",
+                    };
+                    content = content.child(message(charge.into()));
+                } else if self.page == ControlPage::Battery {
+                    content = content.child(message(unavailable(&state.battery)));
+                }
+                if let Availability::Ready(p) = &state.power {
+                    content = content.child(separator()).child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(12.))
+                            .child("Power Mode"),
+                    );
+                    let mut rows = div().flex().flex_col().gap(px(ROW_GAP));
+                    for profile in &p.profiles {
+                        let (label, symbol) = match profile.as_str() {
+                            "balanced" => (
+                                "Balanced",
+                                Some(Symbol::PowerProfile(PowerProfile::Balanced)),
+                            ),
+                            "performance" => (
+                                "Performance",
+                                Some(Symbol::PowerProfile(PowerProfile::Performance)),
+                            ),
+                            "power-saver" => (
+                                "Power Saver",
+                                Some(Symbol::PowerProfile(PowerProfile::PowerSaver)),
+                            ),
+                            _ => (profile.as_str(), None),
+                        };
+                        rows = rows.child(self.detail_row(
+                            format!("profile:{profile}"),
+                            symbol,
+                            label.into(),
+                            None,
+                            profile == &p.active,
+                            (profile != &p.active).then(|| Command::PowerProfile {
+                                owner: p.owner.clone(),
+                                profile: profile.clone(),
+                            }),
+                            style,
+                            cx,
+                        ));
+                    }
+                    content = content.child(rows);
+                    if !p.degraded.is_empty() {
+                        content = content.child(message(p.degraded.clone()));
+                    }
+                } else {
+                    content = content.child(message(unavailable(&state.power)));
+                }
+            }
+            ControlPage::Brightness => {
+                if let Availability::Ready(b) = &state.brightness {
+                    if b.displays.is_empty() {
+                        content = content.child(message("No adjustable displays".into()));
+                    }
+                    for d in &b.displays {
+                        content = content
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(12.))
+                                    .child(d.id.clone())
+                                    .child(format!("{}%", d.percent)),
+                            )
+                            .child(self.level(
+                                Some(LevelTarget::Brightness {
+                                    owner: b.owner.clone(),
+                                    id: d.id.clone(),
+                                }),
+                                d.percent as u16,
+                                Symbol::Brightness,
+                                style,
+                                cx,
+                            ));
+                    }
+                    for (id, reason) in &b.unavailable {
+                        content = content.child(message(format!("{id}: {reason}")));
+                    }
+                } else {
+                    content = content.child(message(unavailable(&state.brightness)));
+                }
+            }
+            ControlPage::Sound => {
+                if let Availability::Ready(a) = &state.audio {
+                    #[cfg(feature = "audio")]
+                    let target = a.writable.then(|| LevelTarget::Volume {
+                        generation: a.generation,
+                        id: a.id,
+                        serial: a.serial.clone(),
+                    });
+                    #[cfg(not(feature = "audio"))]
+                    let target = None;
+                    content = content
+                        .child(self.level(
+                            target,
+                            a.percent,
+                            volume_symbol(a.percent, a.muted),
+                            style,
+                            cx,
+                        ))
+                        .child(separator())
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(12.))
+                                .child("Output"),
+                        )
+                        .child(self.detail_row(
+                            "audio-output".into(),
+                            Some(volume_symbol(a.percent, a.muted)),
+                            a.name.clone(),
+                            Some(format!(
+                                "{}%{}",
+                                a.percent,
+                                if a.muted { " · Muted" } else { "" }
+                            )),
+                            true,
+                            None,
+                            style,
+                            cx,
+                        ));
+                    #[cfg(feature = "audio")]
+                    if a.writable {
+                        let cmd = Command::AudioMuted {
+                            generation: a.generation,
+                            id: a.id,
+                            serial: a.serial.clone(),
+                            muted: !a.muted,
+                        };
+                        content = content.child(
+                            div()
+                                .id("audio-mute")
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .child(if a.muted { "Unmute" } else { "Mute" })
+                                .on_click(
+                                    cx.listener(move |s, _, _, cx| s.request(cmd.clone(), cx)),
+                                ),
+                        );
+                    }
+                } else {
+                    content = content.child(message(unavailable(&state.audio)));
+                }
+            }
+            ControlPage::Overview => {}
+        }
+        if let Some((title, page)) = self.page.settings() {
+            content = content
+                .child(separator())
+                .child(self.link(title, page, style, cx));
+        }
+        content
+    }
+}
+fn volume_symbol(percent: u16, muted: bool) -> Symbol {
+    Symbol::Volume(Volume::from_level(percent.min(100) as u8, muted))
 }
 fn unavailable<T>(state: &Availability<T>) -> String {
     match state {
@@ -221,434 +1463,63 @@ fn unavailable<T>(state: &Availability<T>) -> String {
     }
 }
 impl Render for QuickSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.request_size(window, cx);
         let state = self.state.read(cx).snapshot.clone();
-        let colors = self.palette.colors();
-        let row = |title: &str, value: String| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .p(px(8.))
-                .rounded(px(8.))
-                .bg(rgb(colors.hover))
-                .child(div().text_size(px(14.)).child(title.to_owned()))
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(rgb(colors.secondary))
-                        .child(value),
-                )
-        };
-        let mut rows = Vec::new();
-        let network = if let Availability::Ready(n) = &state.network {
-            let text = if n.active.is_empty() {
-                "No active connection".into()
-            } else {
-                n.active.join(", ")
-            };
-            let mut r = row("Network", text);
-            if let Some(enabled) = n.wifi {
-                let owner = n.owner.clone();
-                r = r.child(
-                    div()
-                        .id("wifi-toggle")
-                        .cursor_pointer()
-                        .p(px(5.))
-                        .child(if enabled {
-                            "Turn Wi-Fi off"
-                        } else {
-                            "Turn Wi-Fi on"
-                        })
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.request(
-                                Command::Wifi {
-                                    owner: owner.clone(),
-                                    enabled: !enabled,
-                                },
-                                cx,
-                            )
-                        })),
-                );
-            }
-            if n.wifi == Some(true) {
-                let owner = n.owner.clone();
-                r = r.child(
-                    div()
-                        .id("wifi-scan")
-                        .cursor_pointer()
-                        .p(px(5.))
-                        .child("Scan Wi-Fi")
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.request(
-                                Command::WifiScan {
-                                    owner: owner.clone(),
-                                },
-                                cx,
-                            )
-                        })),
-                );
-                for choice in n.choices.iter().take(20) {
-                    let mut entry = div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .gap(px(5.))
-                        .child(
-                            if choice.access_point.is_empty() || choice.access_point == "/" {
-                                format!("{} · signal unavailable", choice.name)
-                            } else {
-                                format!("{} · {}%", choice.name, choice.signal)
-                            },
-                        );
-                    let saved = !choice.profile.is_empty() && choice.profile != "/";
-                    if saved && (choice.active || choice.can_activate) {
-                        let owner = n.owner.clone();
-                        let key = choice.key.clone();
-                        let connect = !choice.active;
-                        entry = entry.child(
-                            div()
-                                .id(format!("wifi:{key}"))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .child(if connect { "Connect" } else { "Disconnect" })
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.request(
-                                        Command::WifiConnection {
-                                            owner: owner.clone(),
-                                            key: key.clone(),
-                                            connect,
-                                        },
-                                        cx,
-                                    )
-                                })),
-                        );
-                    } else if !saved {
-                        entry = entry.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(colors.secondary))
-                                .child("Join in Settings"),
-                        );
-                    }
-                    r = r.child(entry);
-                }
-            }
-            r
-        } else {
-            row("Network", unavailable(&state.network))
-        };
-        rows.push(network);
-        let bluetooth = if let Availability::Ready(b) = &state.bluetooth {
-            let text = if !b.error.is_empty() {
-                b.error.clone()
-            } else if b.connected.is_empty() {
-                "No connected devices".into()
-            } else {
-                b.connected.join(", ")
-            };
-            let enabled = b.enabled;
-            let mut r = row("Bluetooth", text).child(
-                div()
-                    .id("bluetooth-toggle")
-                    .cursor_pointer()
-                    .p(px(5.))
-                    .child(if enabled {
-                        "Turn Bluetooth off"
-                    } else {
-                        "Turn Bluetooth on"
-                    })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.request(Command::Bluetooth { enabled: !enabled }, cx)
-                    })),
-            );
-            for device in &b.paired {
-                let path = device.path.clone();
-                let connect = !device.connected;
-                let mut entry = div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(5.))
-                    .child(device.name.clone());
-                if device.busy {
-                    entry = entry.child("Busy…");
-                } else {
-                    entry = entry.child(
-                        div()
-                            .id(format!("bt:{path}"))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .child(if connect { "Connect" } else { "Disconnect" })
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.request(
-                                    Command::BluetoothDevice {
-                                        path: path.clone(),
-                                        connect,
-                                    },
-                                    cx,
-                                )
-                            })),
-                    );
-                }
-                r = r.child(entry);
-            }
-            r
-        } else {
-            row("Bluetooth", unavailable(&state.bluetooth))
-        };
-        rows.push(bluetooth);
-        let battery = if let Availability::Ready(b) = &state.battery {
-            let charge = match b.state {
-                Some(1) => "charging",
-                Some(2) => "discharging",
-                Some(4) => "fully charged",
-                _ => "state unavailable",
-            };
-            format!("{}% · {charge}", b.percent)
-        } else {
-            unavailable(&state.battery)
-        };
-        rows.push(row("Battery", battery));
-        let power = if let Availability::Ready(p) = &state.power {
-            let mut text = format!("{} · {}", p.active, p.profiles.join(", "));
-            if !p.degraded.is_empty() {
-                text.push_str(&format!(" · {}", p.degraded))
-            };
-            text
-        } else {
-            unavailable(&state.power)
-        };
-        let mut power_row = row("Power profile", power);
-        if let Availability::Ready(p) = &state.power {
-            for profile in &p.profiles {
-                if profile == &p.active {
-                    continue;
-                }
-                let owner = p.owner.clone();
-                let profile = profile.clone();
-                power_row = power_row.child(
-                    div()
-                        .id(format!("profile:{profile}"))
-                        .cursor_pointer()
-                        .p(px(5.))
-                        .child(profile.clone())
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.request(
-                                Command::PowerProfile {
-                                    owner: owner.clone(),
-                                    profile: profile.clone(),
-                                },
-                                cx,
-                            )
-                        })),
-                );
-            }
-        }
-        rows.push(power_row);
-        let mut brightness = row(
-            "Brightness",
-            if let Availability::Ready(b) = &state.brightness {
-                if b.displays.is_empty() {
-                    "No adjustable displays".into()
-                } else {
-                    "Per-display controls".into()
-                }
-            } else {
-                unavailable(&state.brightness)
-            },
-        );
-        if let Availability::Ready(b) = &state.brightness {
-            for (id, reason) in &b.unavailable {
-                brightness = brightness.child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(rgb(colors.secondary))
-                        .child(format!("{id}: {reason}")),
-                );
-            }
-            for d in &b.displays {
-                let mut control = div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(5.))
-                    .child(format!("{} · {}%", d.id, d.percent));
-                for (label, percent) in [
-                    ("−", d.percent.saturating_sub(10)),
-                    ("+", d.percent.saturating_add(10).min(100)),
-                ] {
-                    let (owner, id) = (b.owner.clone(), d.id.clone());
-                    let key = format!("bright:{id}:{label}");
-                    control = control.child(
-                        div()
-                            .id(key)
-                            .cursor_pointer()
-                            .p(px(6.))
-                            .child(label)
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.request(
-                                    Command::Brightness {
-                                        owner: owner.clone(),
-                                        id: id.clone(),
-                                        percent,
-                                    },
-                                    cx,
-                                )
-                            })),
-                    );
-                }
-                brightness = brightness.child(control);
-            }
-        }
-        rows.push(brightness);
-        #[allow(unused_mut)] // Mutated only when native audio controls are compiled.
-        let mut sound = row(
-            "Sound",
-            if let Availability::Ready(a) = &state.audio {
-                format!(
-                    "{} · {}%{}",
-                    a.name,
-                    a.percent,
-                    if a.muted { " · muted" } else { "" }
-                )
-            } else {
-                unavailable(&state.audio)
-            },
-        );
-        #[cfg(feature = "audio")]
-        if let Availability::Ready(a) = &state.audio
-            && a.writable
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|d| d.target.current(&state).is_none())
         {
-            let (generation, id, serial, muted) = (a.generation, a.id, a.serial.clone(), a.muted);
-            sound = sound.child(
-                div()
-                    .id("mute")
-                    .cursor_pointer()
-                    .p(px(5.))
-                    .child(if muted { "Unmute" } else { "Mute" })
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.request(
-                            Command::AudioMuted {
-                                generation,
-                                id,
-                                serial: serial.clone(),
-                                muted: !muted,
-                            },
-                            cx,
-                        )
-                    })),
-            );
-            let mut buttons = div().flex().gap(px(12.));
-            let mut steps = Vec::new();
-            if a.percent > 0 {
-                steps.push(("−", a.percent.saturating_sub(10).min(150)));
-            }
-            if a.percent < 100 {
-                steps.push(("+", a.percent.saturating_add(10).min(100)));
-            }
-            for (label, percent) in steps {
-                let serial = a.serial.clone();
-                buttons = buttons.child(
-                    div()
-                        .id(format!("vol:{label}"))
-                        .cursor_pointer()
-                        .p(px(5.))
-                        .child(label)
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.request(
-                                Command::AudioVolume {
-                                    generation,
-                                    id,
-                                    serial: serial.clone(),
-                                    percent,
-                                },
-                                cx,
-                            )
-                        })),
-                );
-            }
-            sound = sound.child(buttons);
+            self.drag.take();
+            window.release_pointer();
         }
-        rows.push(sound);
-        rows.push(row(
-            "Keyboard layout",
-            "Active layout requires the compositor".into(),
-        ));
-        let mut links = div().flex().flex_col().gap(px(4.));
-        for (title, page) in [
-            ("Sound", Page::Sound),
-            ("Wi-Fi", Page::Wlan),
-            ("Ethernet", Page::Ethernet),
-            ("Bluetooth", Page::Bluetooth),
-            ("Battery", Page::Battery),
-            ("Power", Page::Power),
-            ("Display", Page::Display),
-            ("Keyboard", Page::Keyboard),
-            ("Date & time", Page::DateTime),
-            ("Appearance", Page::Appearance),
-        ] {
-            let mut button = div()
-                .id(format!("settings:{}", page.module()))
-                .p(px(6.))
-                .rounded(px(4.))
-                .child(format!("{title} settings"));
-            if self.settings_available {
-                button = button
-                    .cursor_pointer()
-                    .hover(|style| style.bg(rgb(colors.hover)))
-                    .on_click(cx.listener(move |s, _, _, cx| s.settings(page, cx)))
-            } else {
-                button = button.text_color(rgb(colors.secondary));
-            }
-            links = links.child(button);
-        }
+        let style = PopupStyle::new(self.palette, cx);
+        let overview = self.page == ControlPage::Overview;
+        let content = if overview {
+            self.overview(&state, style, cx)
+        } else {
+            self.detail(&state, style, cx)
+        };
+        // Geometry and actual service state are source aligned. Glass/blur,
+        // motion and not-yet-exported module services are compositor work;
+        // opaque usable surfaces are honest on ordinary layer-shell hosts.
         div()
             .size_full()
-            .p(px(10.))
+            .rounded(px(PANEL_RADIUS))
+            .overflow_hidden()
+            .bg(rgb(style.surface))
+            .text_color(rgb(style.ink))
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .bg(rgb(colors.background))
-            .text_color(rgb(colors.foreground))
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child("Control Center")
-                    .child(
-                        div()
-                            .id("close-controls")
-                            .cursor_pointer()
-                            .child("Close")
-                            .on_click(cx.listener(|_, _, w, _| w.remove_window())),
-                    ),
-            )
+            .p(px(if overview {
+                OVERVIEW_GAP
+            } else {
+                CONTENT_PADDING
+            }))
+            .when(!overview, |s| s.px(px(DETAIL_PADDING)))
             .child(
                 div()
                     .id("controls-scroll")
                     .flex_1()
                     .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .children(rows)
-                    .child(div().child(if self.settings_available {
-                        "Settings"
-                    } else {
-                        "Settings application unavailable"
-                    }))
-                    .child(links),
+                    .child(content),
             )
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(colors.secondary))
-                    .child(self.error.clone().or(state.error).unwrap_or_default()),
+            .children(
+                self.error
+                    .clone()
+                    .or(state.error)
+                    .filter(|s| !s.is_empty())
+                    .map(|error| {
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(style.secondary))
+                            .child(error)
+                    }),
             )
     }
 }
+
 #[cfg(feature = "tray")]
 pub struct TrayMenuView {
     state: Entity<LiveState>,
@@ -782,5 +1653,78 @@ impl Render for TrayMenuView {
                 ),
             )
             .child(list)
+    }
+}
+
+#[cfg(test)]
+mod visual_model_tests {
+    use super::*;
+    #[test]
+    fn source_popup_metrics_and_track_limits() {
+        assert_eq!(ControlPage::Overview.width(), 330.);
+        assert_eq!(ControlPage::Network.width(), 320.);
+        assert_eq!(PANEL_RADIUS, 16.);
+        assert_eq!(TILE_HEIGHT, 56.);
+        assert_eq!(LEVEL_HEIGHT, 22.);
+        assert_eq!(level_percent(0., 100., 22., 0), Some(0));
+        assert_eq!(level_percent(50., 100., 22., 0), Some(50));
+        assert_eq!(level_percent(100., 100., 22., 0), Some(100));
+        assert_eq!(level_percent(-20., 100., 22., 1), Some(1));
+        assert_eq!(level_percent(5., 22., 22., 0), None);
+    }
+    #[test]
+    fn brightness_drag_revalidates_exact_display_owner() {
+        use lawn_panel::services::{Brightness, DisplayBrightness};
+        let mut state = Snapshot::default();
+        let target = LevelTarget::Brightness {
+            owner: ":1.2".into(),
+            id: "DP-1".into(),
+        };
+        state.brightness = Availability::Ready(Brightness {
+            owner: ":1.2".into(),
+            displays: vec![DisplayBrightness {
+                id: "DP-1".into(),
+                percent: 40,
+            }],
+            unavailable: vec![],
+        });
+        assert!(matches!(
+            target.command(&state, 60),
+            Some(Command::Brightness { percent: 60, .. })
+        ));
+        if let Availability::Ready(b) = &mut state.brightness {
+            b.owner = ":1.3".into();
+        }
+        assert!(target.command(&state, 60).is_none());
+    }
+    #[cfg(feature = "audio")]
+    #[test]
+    fn volume_drag_revalidates_exact_sink_generation_and_serial() {
+        use lawn_panel::services::Audio;
+        let mut state = Snapshot {
+            audio: Availability::Ready(Audio {
+                generation: 2,
+                id: 5,
+                serial: "11".into(),
+                name: "fixture".into(),
+                percent: 40,
+                muted: false,
+                writable: true,
+            }),
+            ..Default::default()
+        };
+        let target = LevelTarget::Volume {
+            generation: 2,
+            id: 5,
+            serial: "11".into(),
+        };
+        assert!(matches!(
+            target.command(&state, 70),
+            Some(Command::AudioVolume { percent: 70, .. })
+        ));
+        if let Availability::Ready(a) = &mut state.audio {
+            a.serial = "12".into();
+        }
+        assert!(target.command(&state, 70).is_none());
     }
 }

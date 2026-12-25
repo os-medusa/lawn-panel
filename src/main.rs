@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+#[cfg(all(feature = "gui", feature = "desktop"))]
+pub use lawn_panel::symbols;
 use lawn_panel::{APP_ID, Clock, ThemePreference};
 use std::{env, io};
 
@@ -10,6 +12,8 @@ mod control;
 mod panel;
 #[cfg(feature = "gui")]
 mod pointer_popup;
+#[cfg(all(feature = "gui", feature = "desktop"))]
+mod session_menu;
 
 fn main() {
     if let Err(err) = run() {

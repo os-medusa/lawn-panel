@@ -39,7 +39,7 @@ jobs:
       - run: rustup override set 1.101.0
       - run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config clang libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libegl-dev libgl-dev libvulkan-dev libudev-dev libasound2-dev libssl-dev mesa-vulkan-drivers libglib2.0-bin dbus-daemon libpipewire-0.3-dev libspa-0.2-dev libclang-dev
+          sudo apt-get install -y pkg-config clang libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libegl-dev libgl-dev libvulkan-dev libudev-dev libasound2-dev libssl-dev mesa-vulkan-drivers libglib2.0-bin dbus-daemon libpipewire-0.3-dev libspa-0.2-dev libclang-dev libicu-dev fonts-noto-core fonts-dejavu-core
       - run: cargo fmt --check
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --no-default-features --features desktop,tray,audio
@@ -52,3 +52,19 @@ jobs:
       - run: |
           target/debug/lawn-panel --version
           target/debug/lawn-panel --clock
+      - name: Headless source-geometry visual qualification
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          WGPU_BACKEND: vulkan
+        run: |
+          runtime=$(mktemp -d)
+          chmod 700 "$runtime"
+          icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -quit)
+          test -n "$icd"
+          env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS XDG_RUNTIME_DIR="$runtime" VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" EGL_PLATFORM=surfaceless cargo run --locked --no-default-features --features visual-capture --example visual-capture -- "$RUNNER_TEMP/lawn-panel-captures"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lawn-panel-visual-captures
+          path: ${{ runner.temp }}/lawn-panel-captures
+          if-no-files-found: ignore

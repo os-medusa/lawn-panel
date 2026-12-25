@@ -5,38 +5,46 @@ is a real Wayland layer-shell surface: top + left + right anchors, compositor
 configured width, 32 logical-pixel exclusive zone, no keyboard focus.
 An ordinary `--preview` window is explicitly separate.
 
-## Implemented without the new compositor
+## Cutefish MenuBar visual port
 
-- Local clock, clickable calendar (month navigation, day selection, Today),
-  settings link and one minute-boundary timer. Date changes also follow
-  the existing TimeDate client when the service is available.
-- Follow-system appearance, explicit light/dark and shared Lawn Toolkit
-  palette/icon theme. No fake wallpaper or maximized-window state.
-- Pointer-only native anchored Control Center with real Framework clients:
-  battery, current power profile and selection, NetworkManager connection
-  status / Wi-Fi toggle / explicit scan / saved-network connect-disconnect,
-  BlueZ status / on-off / paired-device connect-disconnect.
-- Default PipeWire output volume/mute via the shared Framework AudioModel and event-loop readiness API. No connected-idle polling or second audio backend.
-- Existing Cutefish Brightness service: actual per-connector values and
-  +/- controls, owner/connector validation, per-display error reporting.
-- Conventional KDE StatusNotifierItem watcher/host and D-BusMenu: live
-  registration, icon pixmap or themed icon, activate/secondary/context
-  actions, menu layout, leaf selection and owner loss. It does not steal an
-  existing watcher. No periodic scan, no clipboard capture.
-- Direct Settings module links for installed Cutefish Settings. Its absence
-  is shown explicitly. New network credentials and pairing stay in Settings.
+The standalone GPUI strip follows the source MenuBar in Cutefish Compositor
+[`b9331fea`](https://github.com/os-medusa/cutefish-compositor/tree/b9331feaf41b332672d4f0d4302056552a5a8323):
+32 logical pixels; 16px status artwork (22px battery), 12px entry padding,
+10pt source text, selected/context plates, original light/dark SVGs, and
+source status ordering. Its clock uses ICU skeletons and the same
+regional/date/seconds preferences, with a minute- or second-aligned timer.
+The account badge uses the actual local account and AccountsService picture.
+Services are not represented by text diagnostics or fabricated status icons.
 
-The native global menu, compositor-specific status surfaces and current
-keyboard-layout indicator are not yet available to an external panel.
-Audio output controls use the restored shared Framework readiness API; further audio routing and input management remain in Settings. No virtual desktop widget or placeholder; it is not a panel feature.
+- The opaque source accessibility fallback is #202020 or #DADADA when no
+  authoritative native compositor appearance is attached. The shared strip
+  defines native gradient and pure-black maximized behavior; stock GPUI alone
+  cannot infer wallpaper, maximization, or grant a native status host.
+- Actual Control Center / individual Wi-Fi, Ethernet, Bluetooth, Sound and
+  Battery pages use the source popup, tile, row, switch, and level geometry.
+  Native Framework owners receive existing validated commands. Brightness
+  is per-connector and audio controls use the current PipeWire output.
+- Real StatusNotifierItem and D-BusMenu owner: original icon preference,
+  monochrome pixmap treatment, native pointer actions and actual menu data.
+  No existing watcher is replaced.
+- Settings links use the installed fixed executable and registered module
+  names. Missing system services do not produce fictitious controls.
+
+This is a first visual parity stage, not a claim of full source behavior.
+The native compositor has real appearance, global-menu and status-host
+contracts; the stock GPUI client does not yet bind those contracts. The
+keyboard layout and native status surfaces therefore stay absent, rather
+than appearing as placeholders. The existing calendar is retained until the
+actual NotificationCenter owner is integrated. The source control center
+media, privacy, inactive-user, dark-theme setter, customized glass and
+additional device-routing features are not fabricated. No hardware or live
+user bus has been tested here.
 
 ## Build
 
-This private repo intentionally uses the user's existing **private**
-Lawn Framework and Lawn Toolkit, pinned below. They are not bundled or
+This repository uses the existing Lawn Framework and Lawn Toolkit, pinned below. They are not bundled or
 copied into tracked files. Install Rust 1.101, GPUI Wayland development
-dependencies (Wayland, xkbcommon, fontconfig, freetype, Vulkan etc.), PipeWire/SPA development libraries and libclang, and a Mesa/Vulkan runtime. Configure normal Git authentication with read-only
-access to both dependency repositories.
+dependencies (Wayland, xkbcommon, fontconfig, freetype, Vulkan etc.), PipeWire/SPA development libraries, libclang, ICU development libraries, and a Mesa/Vulkan runtime. Use normal Git authentication if needed for read-only access to the dependency repositories.
 
 ```sh
 bash scripts/prepare-deps.sh
@@ -53,8 +61,7 @@ The preparation script verifies both exact Git commit IDs; its only
 disposable manifest substitution is the already-pinned Framework Toolkit
 git dependency to the sibling checkout under ignored `deps/`.
 
-Native mode requires `zwlr_layer_shell_v1`. The current Lawn compositor
-does not expose the role; see [compositor contract](docs/compositor-contract.md).
+Native mode requires `zwlr_layer_shell_v1`. See the [compositor contract](docs/compositor-contract.md).
 A different layer-shell compositor can host it. Both GUI modes connect the
 same live service adapters; they never fabricate missing data. On a host
 without the Cutefish service, brightness, appearance and Settings functions
@@ -62,6 +69,15 @@ report unavailable. Clicking an enabled control is what issues a request.
 No actual graphical Wayland session, real PipeWire daemon or hardware, user's system bus/device mutations, or user's live tray session were tested in the cloud.
 
 ## Verification
+
+The opt-in [visual capture harness](docs/visual-capture.md) draws the same
+production strip using GPUI's real WGPU headless renderer, with deterministic
+inputs. At 1x, 1.5x and 2x it passed 30 scenarios (39 real renders), including
+physical checked-plate geometry, opaque light/dark, pure black maximized and
+alpha-ramp inference from black/white captures (max 2/255 error). No original
+C++ executable screenshot was rendered in this run: the reference exporter
+is included for a future source-to-port comparison. This is source-contract
+qualification, not a claim of pixel-identical Wayland output.
 
 ```sh
 cargo test --locked --no-default-features
@@ -73,12 +89,13 @@ cargo fmt --check
 cargo test --locked --no-default-features --features tray --test tray_private_bus -- --ignored
 ```
 
-CI requires optional repository/org secret
-`LAWN_DEPENDENCIES_READ_TOKEN` with read-only contents access to
-`os-medusa/lawn-framework` and `os-medusa/lawn-toolkit`. When absent, the
-workflow produces a visible warning and **skips integrated checks**, not a
-claim of verified build. Local prepared snapshots were used for checks.
-
+CI checks out both exact dependencies by commit, checks formatting, headless
+and GUI targets, runs private-bus tray tests and uploads actual visual captures.
+The local qualification used verified exact dependency snapshots.
+ 
 Source-pinned [service integration and limitations](docs/service-integration.md).
 
-MIT. No other repo changed by this panel implementation.
+Panel-owned code is MIT; source-adapted files retain their BSD-3-Clause
+notices in `LICENSES/`. Native artwork is preserved with its original notice
+and applicable BSD-3-Clause / Paper CC BY-SA 4.0 license in `assets/cutefish/`.
+Distributors must include these notices and license files.

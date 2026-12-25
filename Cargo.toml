@@ -7,9 +7,10 @@ publish = false
 description = "Standalone menu bar and desktop status panel for Lawn"
 
 [features]
+visual-capture = ["gui", "desktop", "gpui/test-support", "gpui_platform/headless-renderer", "gpui_platform/text-system", "dep:image"]
 default = ["gui", "desktop", "tray", "audio"]
 gui = ["dep:gpui", "dep:gpui_platform", "lawn-toolkit?/gpui-fast"]
-desktop = ["dep:lawn-clients", "dep:lawn-toolkit", "dep:async-channel", "dep:async-io", "dep:futures-lite"]
+desktop = ["dep:lawn-clients", "dep:lawn-toolkit", "dep:async-channel", "dep:async-io", "dep:futures-lite", "lawn-toolkit/native-locale", "dep:libloading", "dep:libc"]
 tray = ["desktop", "dep:zbus", "dep:image"]
 audio = ["desktop", "lawn-clients/native-audio", "dep:libc"]
 
@@ -27,6 +28,12 @@ zbus = { version = "=5.19.0", default-features = false, features = ["async-io"],
 image = { version = "=0.25.10", default-features = false, optional = true }
 
 libc = { version = "=0.2.192", optional = true }
+libloading = { version = "=0.8.9", optional = true }
 
 [dev-dependencies]
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "bus-impl"] }
+
+[[example]]
+name = "visual-capture"
+path = "examples/visual-capture.rs"
+required-features = ["visual-capture"]

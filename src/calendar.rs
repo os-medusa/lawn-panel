@@ -22,8 +22,8 @@ impl CalendarPopup {
             palette: Rc::new(Cell::new(Palette::Dark)),
         }
     }
-    pub fn last_error(&self) -> Option<String> {
-        self.popup.last_error()
+    pub fn is_open(&self) -> bool {
+        self.popup.visible_handle().is_some()
     }
     #[allow(dead_code)] // Used when another popup type is present in the panel.
     pub fn dismiss<T: 'static>(&self, cx: &mut Context<T>) {
