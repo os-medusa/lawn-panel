@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Pointer-only upper-panel controls, backed by shared Framework snapshots.
-use crate::symbols::{Network as NetworkSymbol, PowerProfile, Symbol, Volume, control_glyph};
+use crate::symbols::{
+    Network as NetworkSymbol, PowerProfile, Symbol, Volume, control_glyph,
+    control_glyph_with_polarity,
+};
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, DispatchPhase, Div, Entity, FontWeight,
@@ -8,10 +11,13 @@ use gpui::{
     MouseUpEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
     Window, canvas, div, fill, point, px, rgb, rgba, size,
 };
+#[cfg(feature = "native-protocols")]
+use lawn_panel::compositor_protocols::{PanelActions, PopupGlassSpec};
 #[cfg(feature = "tray")]
 use lawn_panel::tray;
 use lawn_panel::{
     Palette,
+    media::{Action as MediaAction, MediaState},
     services::{AppearanceState, Availability, Command, Services, Snapshot},
     settings::{self, Page},
 };
@@ -169,7 +175,8 @@ pub fn sync_toolkit_theme(palette: Palette, snapshot: &Snapshot, cx: &mut App) {
 // Visual geometry follows Cutefish Compositor's shell/controlcenter,
 // status_panel, and osd/level_track at b9331feaf41b332672d4f0d4302056552a5a8323
 // (Copyright 2026 Reion Wong, BSD-3-Clause). This is a GPUI implementation,
-// not a copy of the original widgets or a claim of native glass rendering.
+// not a copy of the original widgets. The supported native material is
+// the original default single rounded body, not custom Look/frost/morph.
 const OVERVIEW_WIDTH: f32 = 330.;
 const DETAIL_WIDTH: f32 = 320.;
 const PANEL_RADIUS: f32 = 16.;
@@ -179,6 +186,7 @@ const OVERVIEW_GAP: f32 = 10.;
 const OVERVIEW_INNER_WIDTH: f32 = OVERVIEW_WIDTH - 2. * OVERVIEW_GAP;
 const OVERVIEW_COLUMN_WIDTH: f32 = (OVERVIEW_INNER_WIDTH - OVERVIEW_GAP) / 2.;
 const CHEVRON_SIZE: f32 = 12.;
+const MEDIA_STACK_HEIGHT: f32 = 2. * TILE_HEIGHT + OVERVIEW_GAP;
 const DETAIL_PADDING: f32 = 16.;
 const CONTENT_PADDING: f32 = 12.;
 const HEADER_HEIGHT: f32 = 28.;
@@ -209,9 +217,13 @@ impl ControlPage {
     pub fn recommended_height(self, state: &Snapshot) -> f32 {
         let detail = match self {
             Self::Overview => {
-                let connectivity_rows = connection_cards(state).div_ceil(2);
-                let toggle_rows = usize::from(ready_appearance(state).is_some());
-                let mut heights = vec![TILE_HEIGHT; connectivity_rows + toggle_rows];
+                let mut heights = media_connectivity_heights(
+                    connection_cards(state),
+                    matches!(state.media, Availability::Ready(_)),
+                );
+                if ready_appearance(state).is_some() {
+                    heights.push(TILE_HEIGHT);
+                }
                 if let Availability::Ready(b) = &state.brightness
                     && !b.displays.is_empty()
                 {
@@ -318,9 +330,19 @@ fn connectivity_width(count: usize) -> f32 {
     }
 }
 
-// Only the actual, generation-bound popup surface owner may attest to applied
-// material. The stock GPUI popup has no such native effect hook. Do not make the
-// window transparent based merely on a preference or protocol advertisement.
+fn media_connectivity_heights(count: usize, available: bool) -> Vec<f32> {
+    match (count, available) {
+        (2, true) => vec![MEDIA_STACK_HEIGHT],
+        (1, true) => vec![TILE_HEIGHT, TILE_HEIGHT],
+        (0, true) => vec![TILE_HEIGHT],
+        (_, false) => vec![TILE_HEIGHT; count.div_ceil(2)],
+        _ => unreachable!("only two connection cards are allowed"),
+    }
+}
+
+// Only the actual, generation-bound popup surface owner may accept the
+// requested material. Do not paint a transparent body merely because a
+// preference or a protocol global exists.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct PopupMaterial {
     fallback: u32,
@@ -364,16 +386,16 @@ struct PopupStyle {
     small_spacing: f32,
 }
 impl PopupStyle {
-    fn new(palette: Palette, state: &Snapshot, cx: &App) -> Self {
+    fn new(palette: Palette, surface: u32, cx: &App) -> Self {
         // panel_style.cpp: statusSurfaceColor, tileColor and row badge colors.
-        // Without a compositor glass API the source tint composition is
-        // represented by these opaque surface tones, not a fake blur.
+        // The popup body comes from the live native material decision; its
+        // tiles and foreground use the original source colors.
         let colors = palette.colors();
         let dark = palette == Palette::Dark;
         let theme = lawn_toolkit::ui::theme::Theme::current(cx);
         Self {
             palette,
-            surface: PopupMaterial::for_state(palette, state).surface(None),
+            surface,
             ink: colors.foreground,
             secondary: if dark { 0x999999 } else { colors.secondary },
             accent: theme.highlight.argb() & 0xffffff,
@@ -555,6 +577,8 @@ struct LevelDrag {
 }
 pub struct QuickSettings {
     state: Entity<LiveState>,
+    #[cfg(feature = "native-protocols")]
+    actions: Option<PanelActions>,
     palette: Palette,
     root_page: ControlPage,
     page: ControlPage,
@@ -577,6 +601,8 @@ impl QuickSettings {
         let observe = cx.observe(&state, |_, _, cx| cx.notify());
         Self {
             state,
+            #[cfg(feature = "native-protocols")]
+            actions: None,
             palette,
             root_page: page,
             page,
@@ -586,6 +612,44 @@ impl QuickSettings {
             error: None,
             _observe: observe,
         }
+    }
+    #[cfg(feature = "native-protocols")]
+    pub fn with_native_actions(mut self, actions: Option<PanelActions>) -> Self {
+        // PanelActions owns weak references only. This popup cannot prolong
+        // the Panel layer or the compositor authority after parent teardown.
+        self.actions = actions;
+        self
+    }
+    fn body_color(&self, window: &Window, state: &Snapshot) -> u32 {
+        let material = PopupMaterial::for_state(self.palette, state);
+        #[cfg(feature = "native-protocols")]
+        let applied = self.actions.as_ref().and_then(|actions| {
+            // The entire actual viewport is the source default single body,
+            // including whichever overview/detail page is currently shown.
+            // This is the configured drawable size, not a requested resize.
+            let viewport = window.viewport_size();
+            let spec = material.requested.and_then(|glass| {
+                PopupGlassSpec::full_viewport(
+                    f32::from(viewport.width),
+                    f32::from(viewport.height),
+                    PANEL_RADIUS as i32,
+                    glass,
+                )
+            });
+            // None explicitly withdraws any previously active material, e.g.
+            // on reduce-transparency or loss of the Appearance owner. A
+            // mismatch/unsupported role paints the actual source fallback.
+            actions
+                .set_popup_glass(window, spec)
+                .then_some(material.requested)
+                .flatten()
+        });
+        #[cfg(not(feature = "native-protocols"))]
+        let applied = {
+            let _ = window;
+            None
+        };
+        material.surface(applied)
     }
     fn request(&mut self, cmd: Command, cx: &mut Context<Self>) {
         self.state.update(cx, |s, cx| s.request(cmd, cx))
@@ -981,6 +1045,210 @@ impl QuickSettings {
             )
             .child(level)
     }
+    #[allow(clippy::too_many_arguments)] // source hit-target geometry and verified action
+    fn media_button(
+        &self,
+        action: MediaAction,
+        symbol: Symbol,
+        player: Option<&MediaState>,
+        button: f32,
+        x: f32,
+        y: f32,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dark = style.palette == Palette::Dark;
+        let cmd = player.filter(|p| p.allows(action)).map(|p| Command::Media {
+            target: p.target.clone(),
+            action,
+        });
+        let glyph = control_glyph_with_polarity(
+            symbol,
+            dark,
+            rgba(if dark { 0xffffffd1 } else { 0x383838bd }),
+            button * 0.75,
+            button * 0.75,
+        );
+        let target = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .size(px(button))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .child(glyph);
+        if let Some(cmd) = cmd {
+            target
+                .id(format!("media:{action:?}"))
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgba(if dark { 0xffffff33 } else { 0x0000001a })))
+                .active(move |s| s.bg(rgba(if dark { 0xffffff4d } else { 0x00000033 })))
+                .on_click(cx.listener(move |s, _, _, cx| s.request(cmd.clone(), cx)))
+                .into_any_element()
+        } else {
+            // Original MediaTile::setState: inactive glyph, no pointer action.
+            target.opacity(0.35).into_any_element()
+        }
+    }
+
+    fn media_tile(
+        &self,
+        width: f32,
+        height: f32,
+        player: Option<&MediaState>,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let dark = style.palette == Palette::Dark;
+        let title = player
+            .map(|p| {
+                if p.title.is_empty() {
+                    p.identity.clone()
+                } else {
+                    p.title.clone()
+                }
+            })
+            .unwrap_or_else(|| "Not Playing".into());
+        let artist = player.map(|p| p.artist.as_str()).unwrap_or("");
+        let stacked = width == OVERVIEW_COLUMN_WIDTH;
+        // Use the source MediaTile::layout/layoutStacked geometry. Explicit
+        // line heights are the measured reservation in this GPUI layout.
+        let padding = style.card_padding;
+        let spacing = style.small_spacing;
+        let title_height = (style.font_size * 1.2).ceil();
+        let artist_height = if artist.is_empty() {
+            0.
+        } else {
+            (style.small_font_size * 1.2).ceil()
+        };
+        let button = if stacked { 32. } else { 28. };
+        let (art, text_x, text_y, text_width, button_x, button_y, step) = if stacked {
+            let button_y = height - (padding - button / 4.) - button;
+            let optical = button / 8.;
+            let latest_top = button_y - spacing + optical - title_height - artist_height;
+            let cover_gap = spacing + optical;
+            let art = (latest_top - padding - cover_gap).clamp(0., TILE_HEIGHT - 2. * padding);
+            let text_y =
+                ((padding + art + cover_gap + latest_top) / 2.).clamp(0., latest_top.max(0.));
+            let step = button + 8.;
+            (
+                art,
+                padding,
+                text_y,
+                width - 2. * padding,
+                (width - button) / 2. - step,
+                button_y,
+                step,
+            )
+        } else {
+            let art = TILE_HEIGHT - 2. * padding;
+            let step = button + spacing;
+            let buttons_width = 3. * button + 2. * spacing;
+            let inset = (button - button * 0.75) / 2.;
+            let right_margin = -inset - (button - 2. * inset) * 3.125 / 16. + 2.;
+            let button_x = width - padding - right_margin - buttons_width;
+            let text_x = padding + art + padding;
+            (
+                art,
+                text_x,
+                padding + (art - title_height - artist_height) / 2.,
+                (button_x - padding - text_x).max(0.),
+                button_x,
+                padding + (art - button) / 2.,
+                step,
+            )
+        };
+        let (play_action, play_glyph) = if player.is_some_and(|p| p.playing) {
+            (MediaAction::Pause, Symbol::MediaPause)
+        } else {
+            (MediaAction::Play, Symbol::MediaPlay)
+        };
+        div()
+            .relative()
+            .w(px(width))
+            .h(px(height))
+            .flex_shrink_0()
+            .rounded(px(TILE_RADIUS))
+            .bg(rgba(style.tile))
+            .overflow_hidden()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(padding))
+                    .top(px(padding))
+                    .size(px(art))
+                    .rounded(px(8.))
+                    .bg(rgba(style.inactive_badge))
+                    .child(control_glyph_with_polarity(
+                        Symbol::MediaCover,
+                        dark,
+                        rgb(if dark { 0xffffff } else { 0x383838 }),
+                        art,
+                        art,
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(text_x))
+                    .top(px(text_y))
+                    .w(px(text_width))
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .text_size(px(style.font_size))
+                            .line_height(px(title_height))
+                            .when(stacked && player.is_some(), |e| {
+                                e.font_weight(FontWeight::BOLD)
+                            })
+                            .truncate()
+                            .child(title),
+                    )
+                    .children((!artist.is_empty()).then(|| {
+                        div()
+                            .text_size(px(style.small_font_size))
+                            .line_height(px(artist_height))
+                            .opacity(0.6)
+                            .truncate()
+                            .child(artist.to_owned())
+                    })),
+            )
+            .child(self.media_button(
+                MediaAction::Previous,
+                Symbol::MediaPrevious,
+                player,
+                button,
+                button_x,
+                button_y,
+                style,
+                cx,
+            ))
+            .child(self.media_button(
+                play_action,
+                play_glyph,
+                player,
+                button,
+                button_x + step,
+                button_y,
+                style,
+                cx,
+            ))
+            .child(self.media_button(
+                MediaAction::Next,
+                Symbol::MediaNext,
+                player,
+                button,
+                button_x + 2. * step,
+                button_y,
+                style,
+                cx,
+            ))
+    }
+
     fn overview(&self, state: &Snapshot, style: PopupStyle, cx: &mut Context<Self>) -> Div {
         let (wifi, ethernet, bluetooth) = connections(state);
         let count = connection_cards(state);
@@ -1061,17 +1329,49 @@ impl QuickSettings {
             ));
         }
         let mut content = div().flex().flex_col().gap(px(OVERVIEW_GAP));
-        // Original two connections occupy the left column opposite a real
-        // media tile. No media owner exists in the pinned Framework: collapse
-        // that absent column into a row of two real 150x56 cards instead of
-        // rendering fake "Not playing" controls. One connection spans 310px.
-        let mut cards = cards.into_iter();
-        while let Some(first) = cards.next() {
-            let mut row = div().flex().gap(px(OVERVIEW_GAP)).child(first);
-            if let Some(second) = cards.next() {
-                row = row.child(second);
+        // Source two real connection cards are stacked beside the 150x122
+        // media tile. Known inactive playback is the genuine disabled source
+        // tile; unavailable discovery is not mislabeled "Not Playing".
+        if let Availability::Ready(player) = &state.media {
+            if count == 2 {
+                content = content.child(
+                    div()
+                        .flex()
+                        .gap(px(OVERVIEW_GAP))
+                        .child(
+                            div()
+                                .w(px(OVERVIEW_COLUMN_WIDTH))
+                                .flex()
+                                .flex_col()
+                                .gap(px(OVERVIEW_GAP))
+                                .children(cards),
+                        )
+                        .child(self.media_tile(
+                            OVERVIEW_COLUMN_WIDTH,
+                            MEDIA_STACK_HEIGHT,
+                            player.as_ref(),
+                            style,
+                            cx,
+                        )),
+                );
+            } else {
+                content = content.children(cards).child(self.media_tile(
+                    OVERVIEW_INNER_WIDTH,
+                    TILE_HEIGHT,
+                    player.as_ref(),
+                    style,
+                    cx,
+                ));
             }
-            content = content.child(row);
+        } else {
+            let mut cards = cards.into_iter();
+            while let Some(first) = cards.next() {
+                let mut row = div().flex().gap(px(OVERVIEW_GAP)).child(first);
+                if let Some(second) = cards.next() {
+                    row = row.child(second);
+                }
+                content = content.child(row);
+            }
         }
         // The original circle grid's real available control retains its
         // 150x56 slot. No DND/privacy controls until their owners exist.
@@ -1150,6 +1450,7 @@ impl QuickSettings {
             && !ethernet
             && !bluetooth
             && appearance.is_none()
+            && !matches!(state.media, Availability::Ready(_))
             && !matches!(&state.brightness,Availability::Ready(b) if !b.displays.is_empty())
             && !matches!(&state.audio, Availability::Ready(_))
         {
@@ -1607,16 +1908,17 @@ impl Render for QuickSettings {
             self.drag.take();
             window.release_pointer();
         }
-        let style = PopupStyle::new(self.palette, &state, cx);
+        let style = PopupStyle::new(self.palette, self.body_color(window, &state), cx);
         let overview = self.page == ControlPage::Overview;
         let content = if overview {
             self.overview(&state, style, cx)
         } else {
             self.detail(&state, style, cx)
         };
-        // Geometry and actual service state are source aligned. Glass/blur,
-        // motion and not-yet-exported module services are compositor work;
-        // opaque usable surfaces are honest on ordinary layer-shell hosts.
+        // Transparent body only after the exact real native popup material
+        // request succeeds; never paint a second tint over compositor glass.
+        // Ordinary Wayland and unavailable/reduced transparency use the
+        // original opaque status surface colors.
         div()
             .size_full()
             .rounded(px(PANEL_RADIUS))
@@ -1699,6 +2001,26 @@ mod visual_model_tests {
         }
         assert!(ready_appearance(&state).is_none());
         assert_eq!(ControlPage::Overview.recommended_height(&state), 76.);
+    }
+
+    #[test]
+    fn source_media_dimensions_depend_on_known_playback_and_connections() {
+        assert_eq!(MEDIA_STACK_HEIGHT, 122.);
+        assert_eq!(media_connectivity_heights(2, true), vec![122.]);
+        assert_eq!(media_connectivity_heights(1, true), vec![56., 56.]);
+        assert_eq!(media_connectivity_heights(0, true), vec![56.]);
+        assert_eq!(media_connectivity_heights(2, false), vec![56.]);
+        let mut state = Snapshot::default();
+        assert_eq!(ControlPage::Overview.recommended_height(&state), 86.);
+        state.media = Availability::Ready(None);
+        assert_eq!(ControlPage::Overview.recommended_height(&state), 76.);
+        state.bluetooth = Availability::Ready(lawn_panel::services::Bluetooth {
+            enabled: true,
+            connected: vec![],
+            paired: vec![],
+            error: String::new(),
+        });
+        assert_eq!(ControlPage::Overview.recommended_height(&state), 142.);
     }
 
     #[test]

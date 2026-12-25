@@ -33,7 +33,7 @@ pub fn strip(style: &StripStyle, leading: Vec<AnyElement>, trailing: Vec<AnyElem
         .items_center()
         .gap(px(0.))
         .text_color(rgba(style.appearance.foreground()))
-        .text_size(px(bar::FONT_PX))
+        .text_size(px(bar::display_font_px()))
         .whitespace_nowrap();
     let root = if let Some(family) = style.font_family.as_ref().filter(|s| !s.is_empty()) {
         root.font_family(family.clone())

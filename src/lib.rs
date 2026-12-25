@@ -5,6 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[cfg(feature = "audio")]
 mod audio;
 #[cfg(feature = "desktop")]
+pub mod media;
+#[cfg(feature = "desktop")]
 pub mod services;
 
 pub mod bar;

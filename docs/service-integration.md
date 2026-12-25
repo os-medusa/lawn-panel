@@ -26,6 +26,7 @@ its watcher/host is not another system service client.
 | Appearance | [Appearance client](https://github.com/os-medusa/lawn-framework/blob/874c104ccbfc2cdab816f8f2e1f47320b2c952ab/clients/appearance/mod.rs), [Toolkit Theme](https://github.com/os-medusa/lawn-toolkit/blob/05facb22b33c24c1bb4f5f166d25b420b448a989/src/ui/theme.rs), [ThemeIcon](https://github.com/os-medusa/lawn-toolkit/blob/05facb22b33c24c1bb4f5f166d25b420b448a989/src/ui/icon.rs) | Actual dark, reduced transparency, font family and icon theme; validated unique current owner dark-mode request using the original Framework wire, no optimistic state. The actual compositor separately owns per-output bar/backdrop contrast. |
 | Time | [TimeDate](https://github.com/os-medusa/lawn-framework/blob/874c104ccbfc2cdab816f8f2e1f47320b2c952ab/clients/timedate/mod.rs) | Actual service timezone where available, original ICU regional clock pattern and configured date/seconds options, aligned minute or explicitly enabled second timer. Source NotificationCenter on active supervised native Panel, local calendar only as ordinary fallback. |
 | Sound | [Framework native Audio](https://github.com/os-medusa/lawn-framework/blob/874c104ccbfc2cdab816f8f2e1f47320b2c952ab/clients/audio/native.rs) | Default output name, volume and mute, writable capability, real Framework AudioModel, volume steps and mute/unmute. Backend readiness_fd is registered with the same Toolkit EventLoop and dispatch(Duration::ZERO) occurs on readiness; Session::retry_at provides a one-shot disconnected retry. Generation + object.serial checks prevent acting on replaced sinks; no optimistic status, no connected-idle polling. The Settings link covers advanced routing/input. |
+| Media | Standard `org.mpris.MediaPlayer2` / `org.mpris.MediaPlayer2.Player` | Existing Toolkit session transport, event-driven discovery and properties, source sticky playing-player selection, actual track/artist/identity and playback capability. The displayed unique owner and generation, current well-known-name owner and fresh capabilities are revalidated before Previous/Play/Pause/Next; no arbitrary player activation, URL/artwork retrieval or idle polling. Unknown or unreadable data is not fabricated as Not Playing. |
 | Tray | Standard org.kde.StatusNotifierItem, org.kde.StatusNotifierWatcher, com.canonical.dbusmenu | Existing watcher preserved; host registrations and owner-scoped item identity, properties/signals, ARGB → RGBA pixmap, Toolkit themed icon fallback, root AboutToShow/GetLayout, leaf Event clicked, activate/secondary/context. Menu rows respect visibility/enabled/check/separator, nested layout shown indented. Lazy submenu updates, keyboard navigation, tooltips/overlays and XEmbed are not asserted. Wayland provides no global coordinates, so the fallback SNI activation position hint is neutral (0,0); DBusMenu popup anchors to actual panel-local input. |
 | Settings | [Settings CLI](https://github.com/os-medusa/settings/blob/ec2db23e1c5841f14ad02232e7738c14096ced80/src/main.cpp) | Fixed executable /usr/bin/cutefish-settings and exact registered pages sound, wlan, ethernet, bluetooth, battery, power, display, keyboard, datetime, appearance; no shell or interpolated arbitrary command. Missing binary marked unavailable. New Lawn Settings not asserted. |
 
@@ -43,9 +44,9 @@ fake desktop positions or global keyboard grabs.
 
 Tests: local headless model and CLI checks, actual in-memory D-Bus peer
 item GetAll, activation, menu layout/event and brightness wire fixtures.
-Two additional isolated dbus-daemon watcher/host routing tests require
+Additional isolated dbus-daemon watcher/host, notification and MPRIS routing tests require
 private Unix-domain socket listeners; cloud sandbox blocks bind, so they are
-explicit ignored tests run on a normal CI Linux host. The Framework readiness API itself was verified separately by 13 native
+required tests run on a normal CI Linux host (the two tray-only tests are explicitly invoked there). The Framework readiness API itself was verified separately by 13 native
 tests and borrowed-descriptor compile-fail lifetime test, using the exact
 pinned commit. Panel audio model projection and stale identity checks use
 synthetic Framework AudioObject fixtures; the disconnected no-bus fixture
@@ -77,8 +78,12 @@ audio control, Bluetooth pairing or Settings launch performed by these tests.
 - Global menu and bar appearance: see the exact
   [native compositor contract](compositor-contract.md).
 
-The native default stage locally passed 42 library and 16 GUI/model unit
-tests, strict Clippy, and the real 30-scenario/39-render software WGPU suite.
-Private session broker tests are required on hosted Linux; local cloud
-attempts cannot bind named UNIX-domain sockets. Actual supervised GPUI
-subprocess and native/physical output behavior remain an independent gate.
+The material follow-up locally passed 67 default-feature tests (48 library,
+17 GUI/model, 2 CLI), 19 no-default tests, strict Clippy in both configurations,
+and the real 30-scenario/39-render software WGPU suite. Exact popup wire and
+transport EOF tests, MPRIS real peer/model and source media geometry passed.
+The three real private-broker fixtures could not start in the restricted
+cloud because named UNIX-domain socket creation was denied; they remain
+required hosted tests, as do the two explicitly isolated tray tests. No
+fallback or mock is substituted. See the compositor contract for the actual
+supervised subprocess results and separate physical-output qualification.

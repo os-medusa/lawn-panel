@@ -23,6 +23,17 @@ read loop, blocking registry roundtrip or invented pointer serial.
   successful matching presentation. No stale geometry promotion after a draw
   failure or output leave. The compositor packs and routes real item
   surfaces; the panel draws only its own highlight plates and measured slot.
+- `cutefish_surface_blur_v1`: the exact pinned Toolkit schema, using the
+  existing guest queue. For the default Control Center and ordinary detail
+  panels, the actual configured transparent native popup must descend from
+  the exact live Panel layer. The full measured logical viewport must match
+  the popup extent, and original rounded body/material requests precede
+  GPUI's ordinary next surface commit. Only a successfully queued/flushed
+  request allows the body to be transparent; no duplicated client tint.
+  Otherwise the original opaque source color is used. Appearance/seat
+  revocation, reduce-transparency, geometry mismatch and global withdrawal
+  clear effects where the native surface is still live. The public protocol
+  has no applied or physical-presentation acknowledgement.
 
 Current released compositor `ea549f9b44c1774728876da82c3249c24222059e`'s
 status host starts producer configuration/metadata only after receiving an
@@ -36,19 +47,34 @@ The native platform extension is the exact verified GPUI Fast 0.1.24 Linux
 crate plus the minimal audited source patch in `patches/`, prepared from the
 official locked archive into ignored `deps/`. The host retains its normal
 window, Wayland queue/read, frame and effect ownership. Layer destruction or
-output leave retires authority and pending effects. The stock client remains
-usable as an ordinary panel/preview with the source opaque fallback.
+output leave retires authority and pending effects. Actual terminal native
+role/transport loss retires the guest queue before app shutdown and closes the
+Panel, while an empty secure snapshot/output leave or absent grants on a live
+ordinary layer do not themselves terminate the process. No polling or new
+connection checks are used to infer compositor lease revocation. The stock
+client remains usable as an ordinary panel/preview with the source opaque
+fallback.
 
 ## Still separate
 
 The existing public Keyboard1 owner supplies actual advertised layouts;
 volume, brightness, account, appearance, Bluetooth, network and SNI use
-their real existing native owners. Advanced source popup refraction/frost/
-morph/Look, actual recording and source session-power authority require
-further narrow integration. No fake recording, forced blur, wallpaper
+their real existing native owners. MPRIS uses the actual standard session
+player protocol. Custom Look/presence/frost/morph, separate module and
+notification multi-glass geometry, slider knob glass, actual recording and
+source session-power authority require further narrow integration. No fake recording, forced blur, wallpaper
 sampling, app-name guess or clipboard/capture grant.
 
-Tests include real raw Wayland socketpair protocol transactions, actual
-source SVG and WGPU captures, and exact isolated service memory-peer tests.
-The actual supervisor/Panel subprocess and physical/native compositor
-rendering are separate end-to-end gates, not implied by source-only tests.
+Tests include actual raw Wayland socketpair protocol transactions (including
+idle peer EOF), source SVG/WGPU captures, and isolated service memory-peer
+tests. Against the pinned headless compositor with the local two-phase
+bootstrap prerequisite, the preceding production Panel binary was actually
+started on the inherited supervised socket: a 1920×32 layer, real buffered
+producer placement, actual focused application popup and exactly one pointer
+leaf action, seat withdrawal and re-admission all passed. An idle killed
+server-side transport retained its backend socket, so lease-drop-only child
+exit was not established on that server. The production supervisor
+independently revokes, terminates and reaps its child. A narrow server EOF
+compatibility fix is separate from the released server. Full current
+subprocess retirement and physical compositor rendering remain separate
+gates; neither follows from source-only tests.

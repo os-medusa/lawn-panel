@@ -14,7 +14,13 @@ pub const CLOCK_RIGHT_PAD: f32 = 18.;
 pub const CONTENT_GAP: f32 = 6.;
 pub const PLATE_INSET: f32 = 3.;
 pub const PLATE_Y: f32 = 4.;
+// Source BarLabel declares 10pt. The source TextContext/Toolkit Label
+// rounds to hundredths and then to integral logical display pixels before
+// shaping; the fractional output scale is applied later by the renderer.
 pub const FONT_PX: f32 = 10. * 4. / 3.;
+pub fn display_font_px() -> f32 {
+    ((((f64::from(FONT_PX) * 100. + 0.5).floor()) / 100.).round()) as f32
+}
 pub const POPUP_GAP: f32 = 6.;
 
 /// All source widths are logical pixels. The compositor/GPU scales them.
@@ -229,6 +235,20 @@ impl Preferences {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bar_text_uses_source_label_display_size() {
+        assert_eq!(display_font_px(), 13.);
+        #[cfg(feature = "desktop")]
+        {
+            use lawn_toolkit::ui::{label::Label, theme::Theme};
+            let mut label = Label::default();
+            label.set_font_size(f64::from(FONT_PX));
+            assert_eq!(
+                f64::from(display_font_px()),
+                label.pixel_size(&Theme::default())
+            );
+        }
+    }
     #[test]
     fn source_dimensions_and_checked_plates() {
         assert_eq!(status_width(ICON_SIZE), 40.);

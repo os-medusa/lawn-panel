@@ -10,7 +10,8 @@ An ordinary `--preview` window is explicitly separate.
 The standalone GPUI strip follows the source MenuBar in Cutefish Compositor
 [`b9331fea`](https://github.com/os-medusa/cutefish-compositor/tree/b9331feaf41b332672d4f0d4302056552a5a8323):
 32 logical pixels; 16px status artwork (22px battery), 12px entry padding,
-10pt source text, selected/context plates, original light/dark SVGs, and
+10pt source text rounded by the original Label display-size rule (13 logical pixels),
+selected/context plates, original light/dark SVGs, and
 source status ordering. Its clock uses ICU skeletons and the same
 regional/date/seconds preferences, with a minute- or second-aligned timer.
 The account badge uses the actual local account and AccountsService picture.
@@ -24,6 +25,8 @@ Services are not represented by text diagnostics or fabricated status icons.
   Battery pages use the source popup, tile, row, switch, and level geometry.
   Native Framework owners receive existing validated commands. Brightness
   is per-connector and audio controls use the current PipeWire output.
+  MPRIS discovers actual session players, displays current track/playback,
+  and sends capability-checked actions to the current verified unique owner.
 - Real StatusNotifierItem and D-BusMenu owner: original icon preference,
   monochrome pixmap treatment, native pointer actions and actual menu data.
   No existing watcher is replaced.
@@ -44,6 +47,12 @@ snapshots close popups and withdraw private content and notifications.
   maximized state, and permitted blur. Gradient blur is limited to the
   selected rounded entry geometry. Failed or unavailable effects use the
   source fallback rather than a simulated blur.
+- The default grouped Control Center and its simple detail popups send the
+  original rounded single-body glass material through the existing compositor
+  effect protocol on the actual GPUI-owned popup. The body is transparent
+  only when that exact request is accepted locally; no client-side glass
+  tint is drawn. Missing material/appearance authority, reduced transparency
+  or unmatched configured geometry retains the opaque source fallback.
 - Actual Keyboard1 settings owner supplies uppercase keyboard layout names;
   choose only a current advertised layout. The same source zero-icon gap is
   kept for the text entry. Real account/appearance owners provide settings
@@ -63,10 +72,13 @@ snapshots close popups and withdraw private content and notifications.
   Ordinary standalone preview retains the local calendar.
 
 This stage does not claim full Cutefish parity. Recording and unavailable
-session-power actions have no external authority yet; source media/privacy
-modules without actual owners are not fabricated. Original advanced popup
-glass/frost/morph and grouped/separate Look support require additional
-material/geometry integration; current popups use the source opaque fallback.
+session-power actions have no external authority yet; source privacy modules
+without actual owners are not fabricated. The original custom Look,
+frost/morph, separate Control Center modules, slider knob, and multi-card
+notification backdrop glass still require additional material/geometry
+integration. Generic menus retain the source menu palette. The popup effect
+protocol has no compositor applied/presentation acknowledgement; native
+physical glass rendering remains a separate integration qualification.
 The real original C++ reference workflow has rendered the pinned source;
 measured image/geometry comparison is separate from live Wayland/hardware
 acceptance. See [compositor contract](docs/compositor-contract.md).
@@ -100,7 +112,13 @@ A different layer-shell compositor can host it. Both GUI modes connect the
 same live service adapters; they never fabricate missing data. On a host
 without the Cutefish service, brightness, appearance and Settings functions
 report unavailable. Clicking an enabled control is what issues a request.
-No actual graphical Wayland session, real PipeWire daemon or hardware, user's system bus/device mutations, or user's live tray session were tested in the cloud.
+An isolated actual GPUI Panel subprocess has been exercised over an inherited
+Wayland socket with the pinned headless compositor and its narrow status
+bootstrap prerequisite: a real 1920×32 layer, measured producer slot, actual
+focused menu popup and exactly one real-pointer leaf activation, followed by
+seat withdrawal and re-admission. The released server's idle lease transport
+retirement remains a separate compatibility issue; no hardware, user's display,
+PipeWire daemon, system bus/device mutation or live tray session was used.
 
 ## Verification
 
@@ -113,9 +131,13 @@ exact source (run 51842470227). The comparison with the first stock Panel
 artifact measured exact opaque/maximized center color, gradient alpha error
 at most 2/255, and matching checked-plate dimensions; text advance and
 rasterization still differ. The same production fixture also passed all
-30 scenarios (39 renders) after the source silhouette shadow and keyboard
-gap fixes. This remains source-contract qualification, not a claim of
-pixel-identical Wayland output.
+30 scenarios (39 renders) after the source silhouette shadow, keyboard gap
+and Label pixel-size fixes. Compared against the actual original source
+artifact, all 30 color/geometry checks pass; the checked plate x residual is
+−1, −2, −2 physical pixels at 1×, 1.5×, 2× and the clock ink width matches at
+all three scales. Rasterization and some placements still differ. The media
+tile also passed 18 actual offscreen geometry/control renders. This is source-
+contract qualification, not a claim of pixel-identical Wayland output.
 
 ```sh
 cargo test --locked --no-default-features

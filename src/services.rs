@@ -136,6 +136,7 @@ pub struct Snapshot {
     pub bar: crate::bar::Preferences,
     pub account: Option<Account>,
     pub audio: Availability<Audio>,
+    pub media: Availability<Option<crate::media::MediaState>>,
     pub battery: Availability<Battery>,
     pub network: Availability<Network>,
     pub bluetooth: Availability<Bluetooth>,
@@ -149,6 +150,10 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    Media {
+        target: crate::media::Target,
+        action: crate::media::Action,
+    },
     #[cfg(feature = "audio")]
     AudioVolume {
         generation: u64,
@@ -293,6 +298,7 @@ fn unavailable_all(reason: &str) -> Snapshot {
         bar: Default::default(),
         account: None,
         audio: Availability::Unavailable(reason.into()),
+        media: Availability::Unavailable(reason.into()),
         battery: Availability::Unavailable(reason.into()),
         network: Availability::Unavailable(reason.into()),
         bluetooth: Availability::Unavailable(reason.into()),
@@ -339,6 +345,7 @@ struct Worker {
     enable_audio: bool,
     system: Option<Connection>,
     session: Option<Connection>,
+    media: RefCell<Option<crate::media::Monitor>>,
     out: Sender<Snapshot>,
     last: RefCell<Option<Snapshot>>,
     state: RefCell<Snapshot>,
@@ -403,6 +410,7 @@ impl Worker {
             state.timezone = Availability::Unavailable("TimeDate / system bus unavailable".into());
         }
         if session.is_none() {
+            state.media = Availability::Unavailable("MPRIS / session bus unavailable".into());
             state.brightness =
                 Availability::Unavailable("Brightness / session bus unavailable".into());
             state.appearance =
@@ -422,6 +430,7 @@ impl Worker {
             enable_audio,
             system,
             session,
+            media: Default::default(),
             out,
             state: RefCell::new(state),
             last: Default::default(),
@@ -556,6 +565,16 @@ impl Worker {
             self.update_bluetooth();
         }
         if let Some(bus) = &self.session {
+            let handle = self.ev.handle();
+            let monitor = crate::media::Monitor::start(bus.clone(), move |update| {
+                handle.post(move |_| {
+                    with_worker(|w| match update {
+                        crate::media::Update::State(media) => w.update(|s| s.media = media),
+                        crate::media::Update::Error(error) => w.update(|s| s.error = Some(error)),
+                    })
+                });
+            });
+            self.media.replace(Some(monitor));
             self.watch(bus, CORE, ServiceKind::Appearance);
             self.watch(bus, CORE, ServiceKind::Brightness);
             self.watch(bus, KEYBOARD, ServiceKind::Keyboard);
@@ -1054,6 +1073,12 @@ impl Worker {
     }
     fn command(&self, cmd: Command) {
         let result: Result<(), String> = match cmd {
+            Command::Media { target, action } => self
+                .media
+                .borrow()
+                .as_ref()
+                .ok_or_else(|| "MPRIS session unavailable".into())
+                .and_then(|media| media.request(target, action)),
             #[cfg(feature = "audio")]
             Command::AudioVolume {
                 generation,

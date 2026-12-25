@@ -200,6 +200,8 @@ struct Panel {
     notifications: NotificationCenter,
     #[cfg(all(feature = "native-protocols", feature = "tray"))]
     _notification_release: Subscription,
+    #[cfg(all(feature = "native-protocols", feature = "tray"))]
+    _notification_quit: Subscription,
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
     application_menu: PointerPopup,
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
@@ -442,6 +444,14 @@ impl Panel {
             notifications: NotificationCenter::new(window, cx, false),
             #[cfg(all(feature = "native-protocols", feature = "tray"))]
             _notification_release: cx.on_release(|panel, cx| panel.notifications.retire(cx)),
+            #[cfg(all(feature = "native-protocols", feature = "tray"))]
+            _notification_quit: cx.on_app_quit(|panel, cx| {
+                // Actual display transport errors may end the native loop
+                // before its deferred guest event runs. Revoke before App
+                // clears windows and any retained child notification views.
+                panel.notifications.retire(cx);
+                async {}
+            }),
             #[cfg(all(feature = "native-protocols", feature = "desktop"))]
             application_menu: PointerPopup::new(window, cx, "Application menu"),
             #[cfg(all(feature = "native-protocols", feature = "desktop"))]
@@ -524,6 +534,20 @@ impl Panel {
         let Some(session) = self.native_session.as_ref().cloned() else {
             return;
         };
+        if !session.is_alive() {
+            // A terminal native connection/role death cannot leave a headless
+            // Panel worker alive. Secure snapshots or absence of grants on
+            // an ordinary live layer are not terminal and take the path below.
+            self.native_active = false;
+            self.native_state = PanelSnapshot::default();
+            #[cfg(all(feature = "native-protocols", feature = "tray"))]
+            self.notifications.set_authorized(cx, false);
+            self.dismiss_all(cx);
+            self.native_session.take();
+            window.remove_window();
+            cx.quit();
+            return;
+        }
         let authorized = session.is_authorized();
         let next = session.snapshot();
         let active = authorized && next.current_appearance().is_some();
@@ -542,6 +566,17 @@ impl Panel {
             self.close_application_menu(cx);
         }
         self.native_state = next;
+        // A material global may be removed/rebound while the actual popup is
+        // open, without changing its service Snapshot. Redraw its body for
+        // the new effect state instead of leaving stale transparent pixels.
+        #[cfg(feature = "desktop")]
+        if let Some(handle) = self
+            .controls
+            .visible_handle()
+            .and_then(|h| h.downcast::<QuickSettings>())
+        {
+            let _ = handle.update(cx, |_, _, cx| cx.notify());
+        }
         let appearance = self.style(window, cx).appearance;
         let background = if appearance.opaque() {
             WindowBackgroundAppearance::Opaque
@@ -642,6 +677,12 @@ impl Panel {
         let state = self.state.clone();
         let palette = self.palette(cx);
         let height = page.recommended_height(&state.read(cx).snapshot);
+        #[cfg(feature = "native-protocols")]
+        let actions = self
+            .native_session
+            .as_ref()
+            .filter(|_| self.native_active)
+            .map(|session| session.actions());
         let opts = anchored_left_options(
             window,
             self.geometry.left(key, window),
@@ -651,11 +692,14 @@ impl Panel {
         self.control_page = Some(page);
         self.controls.toggle(opts, cx, move |_, cx| {
             cx.new(|cx| {
-                if page == ControlPage::Overview {
+                let settings = if page == ControlPage::Overview {
                     QuickSettings::new(state, palette, cx)
                 } else {
                     QuickSettings::for_page(state, palette, page, cx)
-                }
+                };
+                #[cfg(feature = "native-protocols")]
+                let settings = settings.with_native_actions(actions);
+                settings
             })
         });
     }

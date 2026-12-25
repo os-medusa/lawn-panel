@@ -78,6 +78,24 @@ use appearance_wire::cutefish_panel_appearance_v1 as appearance;
 use menu_wire::cutefish_global_menu_v1 as menu;
 use status_wire::{lawn_status_host_manager_v1 as status_manager, lawn_status_host_v1 as status};
 
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+#[path = "popup_glass_wire.rs"]
+mod popup_glass_wire;
+// Reuse the exact pinned Toolkit schema directly. Enabling its borrowed
+// extension adapter would also raise the minimum libwayland runtime to 1.23,
+// unnecessarily breaking ordinary previews. No second XML or new dependency.
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+client_protocol!(
+    popup_blur_wire,
+    "deps/lawn-toolkit/protocols/cutefish-surface-blur-v1.xml"
+);
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+use popup_blur_wire::cutefish_surface_blur_v1::CutefishSurfaceBlurV1 as Blur;
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+use popup_glass_wire::GlassEffects;
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+pub use popup_glass_wire::PopupGlassSpec;
+
 const MAX_MENU_ITEMS: usize = 512;
 const MAX_STRING: usize = 4096;
 const MAX_STRINGS: usize = 128 * 1024;
@@ -338,6 +356,8 @@ struct WireState {
     status_build: Option<StatusSnapshot>,
     status_invalid: bool,
     rebind: Option<WlCallback>,
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    glass: GlassEffects,
 }
 
 impl WireState {
@@ -368,6 +388,8 @@ impl WireState {
         self.clear_status();
     }
     fn retire(&mut self) {
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        self.glass.retire();
         self.destroy_host();
         if let Some(binding) = self.manager.take() {
             binding.proxy.destroy();
@@ -398,6 +420,10 @@ impl Dispatch<WlRegistry, ()> for WireState {
                 interface,
                 version,
             } if version >= 1 => match interface.as_str() {
+                #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+                "cutefish_surface_blur_v1" => {
+                    state.dirty |= state.glass.bind(registry, name, qh);
+                }
                 "cutefish_global_menu_v1" if state.menu.is_none() => {
                     state.menu = Some(Binding {
                         name,
@@ -419,6 +445,11 @@ impl Dispatch<WlRegistry, ()> for WireState {
                 _ => {}
             },
             wl_registry::Event::GlobalRemove { name } => {
+                #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+                {
+                    state.dirty |= state.glass.remove_global(name);
+                }
+
                 if state.menu.as_ref().is_some_and(|b| b.name == name) {
                     state.menu.take().unwrap().proxy.destroy();
                     state.clear_menu();
@@ -436,6 +467,9 @@ impl Dispatch<WlRegistry, ()> for WireState {
         }
     }
 }
+
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+wayland_client::delegate_noop!(WireState: ignore Blur);
 
 impl Dispatch<WlCallback, ()> for WireState {
     fn event(
@@ -728,10 +762,11 @@ impl PanelWire {
             Err(_) => false,
         }
     }
+    fn is_connected(&self) -> bool {
+        self.connection.backend().last_error().is_none()
+    }
     fn dispatch_pending(&mut self) -> bool {
-        if self.queue.dispatch_pending(&mut self.state).is_err()
-            || self.connection.backend().last_error().is_some()
-        {
+        if self.queue.dispatch_pending(&mut self.state).is_err() || !self.is_connected() {
             self.state.retire();
             false
         } else {
@@ -796,6 +831,8 @@ impl PanelWire {
     }
     fn update_layer(&mut self, layer: Option<(ZwlrLayerSurfaceV1, Option<String>, i32, i32, u64)>) {
         let Some((role, output, width, height, generation)) = layer else {
+            #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+            self.state.glass.clear_all();
             self.clear_status_geometry();
             self.state.dirty |= self.state.snapshot.output_name.take().is_some();
             if self.state.host.is_some() {
@@ -810,6 +847,8 @@ impl PanelWire {
         }
         let active = self.state.snapshot.current_appearance().is_some();
         if !active || width <= 0 || height <= 0 {
+            #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+            self.state.glass.clear_all();
             self.clear_status_geometry();
             // No retry in an inactive/unknown output epoch. A new authorized
             // appearance revision can allow a new host when the layer is live.
@@ -880,6 +919,24 @@ impl PanelWire {
             self.sent_area = Some(area);
         }
     }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn request_popup_glass(
+        &mut self,
+        popup: &gpui_platform_linux::NativeWaylandPopup,
+        spec: Option<PopupGlassSpec>,
+    ) -> bool {
+        let spec = spec.filter(|_| self.state.snapshot.current_appearance().is_some());
+        let applied = self.state.glass.apply(
+            &popup.surface,
+            popup.width,
+            popup.height,
+            popup.transparent,
+            spec,
+        );
+        let flushed = self.flush();
+        applied && flushed
+    }
+
     fn request_submenu(&mut self, revision: u32, id: i32, open: bool) -> bool {
         if self
             .state
@@ -1053,11 +1110,23 @@ mod native {
                 receiver,
             ))
         }
+        /// The actual native role and transport are live. An unauthorized
+        /// but live fallback or a secure empty appearance snapshot is not a
+        /// terminal disconnection. The Panel consumes this on its deferred
+        /// native event task, after the guest/native queue borrow has ended.
+        pub fn is_alive(&self) -> bool {
+            self.with_wire(|_| ()).is_some()
+        }
         fn with_wire<T>(&self, f: impl FnOnce(&PanelWire) -> T) -> Option<T> {
             if !self.active.get() || !self.native.is_alive() {
                 return None;
             }
-            self.wire.borrow().as_ref().map(f)
+            self.wire
+                .try_borrow()
+                .ok()?
+                .as_ref()
+                .filter(|wire| wire.is_connected())
+                .map(f)
         }
         /// A real authorized compositor binding has completed a snapshot on this
         /// live connection. This is not a claim that the session is unlocked:
@@ -1132,9 +1201,43 @@ mod native {
             if !active.get() || !native.is_alive() {
                 return false;
             }
-            wire.try_borrow_mut()
-                .ok()
-                .is_some_and(|mut slot| slot.as_mut().is_some_and(call))
+            wire.try_borrow_mut().ok().is_some_and(|mut slot| {
+                slot.as_mut()
+                    .filter(|wire| wire.is_connected())
+                    .is_some_and(call)
+            })
+        }
+        /// True if this live connection advertised the actual Cutefish
+        /// material protocol. Always check set_popup_glass for the specific role.
+        #[cfg(feature = "desktop")]
+        pub fn popup_glass_available(&self) -> bool {
+            self.with_wire(|wire| {
+                wire.state.snapshot.current_appearance().is_some() && wire.state.glass.available()
+            })
+        }
+        /// Apply or clear exact native material before GPUI submits its own
+        /// next buffer. Only a live configured AnchoredPopup underneath this
+        /// exact Panel layer can be targeted; no raw handle reconstruction,
+        /// window commit, foreign surface or second connection.
+        #[cfg(feature = "desktop")]
+        pub fn set_popup_glass(
+            &self,
+            popup: &(impl HasWindowHandle + HasDisplayHandle + ?Sized),
+            spec: Option<PopupGlassSpec>,
+        ) -> bool {
+            let (Some(root), Some(popup)) = (self.native.upgrade(), native_wayland_window(popup))
+            else {
+                return false;
+            };
+            let Some(target) = popup.popup_surface_for(&root) else {
+                return false;
+            };
+            // This API owns one full rounded body. A viewport mismatch
+            // during asynchronous reposition must clear the previous effect
+            // and paint opaque; never apply material to only part of the
+            // actual configured drawable while returning success.
+            let spec = spec.filter(|spec| spec.matches_full_extent(target.width, target.height));
+            self.with_wire(|wire| wire.request_popup_glass(&target, spec))
         }
         pub fn open(&self, revision: u32, id: i32) -> bool {
             self.with_wire(|wire| wire.request_submenu(revision, id, true))
@@ -1245,6 +1348,8 @@ mod tests {
         menu: u32,
         appearance: u32,
         manager: u32,
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        blur: u32,
     }
     impl Fixture {
         fn new() -> Self {
@@ -1255,19 +1360,22 @@ mod tests {
             let get = request(&mut peer);
             assert_eq!((get.object, get.opcode), (1, 1)); // wl_display.get_registry
             let registry = get.arg(0);
-            peer.write_all(
-                &[
-                    global(registry, 10, "cutefish_global_menu_v1"),
-                    global(registry, 11, "cutefish_panel_appearance_v1"),
-                    global(registry, 12, "lawn_status_host_manager_v1"),
-                ]
-                .concat(),
-            )
-            .unwrap();
+            let mut globals = [
+                global(registry, 10, "cutefish_global_menu_v1"),
+                global(registry, 11, "cutefish_panel_appearance_v1"),
+                global(registry, 12, "lawn_status_host_manager_v1"),
+            ]
+            .concat();
+            if cfg!(all(feature = "native-protocols", feature = "desktop")) {
+                globals.extend(global(registry, 13, "cutefish_surface_blur_v1"));
+            }
+            peer.write_all(&globals).unwrap();
             wire.connection.prepare_read().unwrap().read().unwrap();
             assert!(wire.dispatch_pending() && wire.flush());
             let mut ids = BTreeMap::new();
-            for _ in 0..3 {
+            for _ in
+                0..(3 + usize::from(cfg!(all(feature = "native-protocols", feature = "desktop"))))
+            {
                 let bind = request(&mut peer);
                 assert_eq!((bind.object, bind.opcode), (registry, 0));
                 ids.insert(bind.arg(0), bind.new_id());
@@ -1278,6 +1386,8 @@ mod tests {
                 menu: ids[&10],
                 appearance: ids[&11],
                 manager: ids[&12],
+                #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+                blur: ids[&13],
             }
         }
         fn send(&mut self, events: &[Vec<u8>]) {
@@ -1322,6 +1432,27 @@ mod tests {
                 1,
                 &words(&[(rev >> 32) as u32, rev as u32]),
             )
+        }
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        fn typed_surface(&mut self) -> wl_surface::WlSurface {
+            let mut queue = self.wire.connection.new_event_queue::<LayerFixture>();
+            let qh = queue.handle();
+            let _registry = self.wire.connection.display().get_registry(&qh, ());
+            assert!(self.wire.flush());
+            let registry = request(&mut self.peer).arg(0);
+            self.peer
+                .write_all(&global(registry, 21, "wl_compositor"))
+                .unwrap();
+            self.wire.connection.prepare_read().unwrap().read().unwrap();
+            let mut state = LayerFixture::default();
+            queue.dispatch_pending(&mut state).unwrap();
+            self.wire.flush();
+            let _bind = request(&mut self.peer);
+            let surface = state.compositor.unwrap().create_surface(&qh, ());
+            self.wire.flush();
+            let create = request(&mut self.peer);
+            assert_eq!(create.arg(0), surface.id().protocol_id());
+            surface
         }
         fn layer(&mut self) -> ZwlrLayerSurfaceV1 {
             let mut queue = self.wire.connection.new_event_queue::<LayerFixture>();
@@ -1698,6 +1829,159 @@ mod tests {
         f.wire.update_layer(layer());
         assert!(f.wire.state.host.is_none());
         assert!(f.wire.desired_area.is_none());
+    }
+
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    #[test]
+    fn full_popup_material_requires_exact_configured_logical_geometry() {
+        let material = lawn_toolkit::ui::popup_glass::popup_glass(true);
+        let body = PopupGlassSpec::full_viewport(330., 240., 16, material).unwrap();
+        assert_eq!(
+            body.area,
+            StatusArea {
+                x: 0,
+                y: 0,
+                width: 330,
+                height: 240
+            }
+        );
+        assert_eq!(body.radius, 16);
+        assert!(body.matches_full_extent(330, 240));
+        assert!(!body.matches_full_extent(330, 239));
+        assert!(!body.matches_full_extent(331, 240));
+        assert!(PopupGlassSpec::full_viewport(330.5, 240., 16, material).is_none());
+        assert!(PopupGlassSpec::full_viewport(0., 240., 16, material).is_none());
+        assert!(PopupGlassSpec::full_viewport(330., f32::INFINITY, 16, material).is_none());
+        assert!(PopupGlassSpec::full_viewport(i32::MAX as f32, 240., 16, material).is_none());
+    }
+
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    #[test]
+    fn actual_popup_glass_wire_uses_exact_surface_material_and_opaque_fallback() {
+        let mut f = Fixture::new();
+        assert!(f.wire.state.glass.available());
+        let surface = f.typed_surface();
+        let target = surface.id().protocol_id();
+        let mut material = lawn_toolkit::ui::popup_glass::popup_glass(true);
+        let spec = PopupGlassSpec {
+            area: StatusArea {
+                x: 4,
+                y: 4,
+                width: 220,
+                height: 180,
+            },
+            radius: 20,
+            material,
+        };
+        // This fixture checks real wire bytes, not the native ancestry proof
+        // that production obtains from GPUI's actual AnchoredPopup object.
+        assert!(
+            f.wire
+                .state
+                .glass
+                .apply(&surface, 228, 188, true, Some(spec))
+        );
+        assert!(f.wire.flush());
+        let set = request(&mut f.peer);
+        assert_eq!((set.object, set.opcode), (f.blur, 1));
+        assert_eq!(
+            (0..6).map(|i| set.arg(i)).collect::<Vec<_>>(),
+            vec![target, 4, 4, 220, 180, 20]
+        );
+        for opcode in [5, 6, 7, 10, 11, 3] {
+            let r = request(&mut f.peer);
+            assert_eq!((r.object, r.opcode, r.arg(0)), (f.blur, opcode, target));
+            if opcode == 7 {
+                assert_eq!(
+                    r.arg(1),
+                    (material.tint_red * 256.).round_ties_even() as u32
+                );
+                assert_eq!(
+                    r.arg(4),
+                    (material.tint_alpha * 256.).round_ties_even() as u32
+                );
+            }
+            if opcode == 5 {
+                assert_eq!(
+                    r.arg(1),
+                    (material.blur_sigma * 256.).round_ties_even() as u32
+                );
+            }
+        }
+        assert!(
+            f.wire
+                .state
+                .glass
+                .apply(&surface, 228, 188, true, Some(spec))
+        );
+        assert!(f.wire.flush());
+        f.peer.set_nonblocking(true).unwrap();
+        assert_eq!(
+            f.peer.read(&mut [0u8; 1]).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        f.peer.set_nonblocking(false).unwrap();
+        // Invalid material clears the existing effect instead of tearing down
+        // the Wayland connection or pretending to have a glass surface.
+        material.ior = f64::NAN;
+        assert!(!f.wire.state.glass.apply(
+            &surface,
+            228,
+            188,
+            true,
+            Some(PopupGlassSpec { material, ..spec })
+        ));
+        assert!(f.wire.flush());
+        let glass = request(&mut f.peer);
+        let blur = request(&mut f.peer);
+        assert_eq!(
+            (glass.object, glass.opcode, glass.arg(0)),
+            (f.blur, 4, target)
+        );
+        assert_eq!((blur.object, blur.opcode, blur.arg(0)), (f.blur, 2, target));
+        assert!(
+            !f.wire
+                .state
+                .glass
+                .apply(&surface, 228, 188, false, Some(spec))
+        );
+        assert!(
+            !f.wire
+                .state
+                .glass
+                .apply(&surface, 100, 100, true, Some(spec))
+        );
+        let registry = f.wire._registry.id().protocol_id();
+        f.send(&[event(registry, 1, &word(13))]);
+        assert!(!f.wire.state.glass.available());
+        let destroy = request(&mut f.peer);
+        assert_eq!((destroy.object, destroy.opcode), (f.blur, 0));
+        assert!(
+            !f.wire
+                .state
+                .glass
+                .apply(&surface, 228, 188, true, Some(spec))
+        );
+    }
+
+    #[test]
+    fn actual_idle_transport_eof_retires_all_guest_bindings() {
+        let mut f = Fixture::new();
+        assert!(f.wire.is_connected());
+        f.send(&[f.menu_begin(1, "Fixture", 0), f.menu_done(1)]);
+        assert!(f.wire.state.snapshot.menu.is_some());
+        // Real transport closure without a new protocol message or activity.
+        // This is terminal, unlike a secure empty appearance snapshot.
+        f.peer.shutdown(std::net::Shutdown::Both).unwrap();
+        assert!(f.wire.connection.prepare_read().unwrap().read().is_err());
+        assert!(!f.wire.is_connected());
+        assert!(!f.wire.dispatch_pending());
+        assert!(f.wire.state.snapshot.menu.is_none());
+        assert!(f.wire.state.menu.is_none());
+        assert!(f.wire.state.appearance.is_none());
+        assert!(f.wire.state.manager.is_none());
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        assert!(!f.wire.state.glass.available());
     }
 
     #[test]

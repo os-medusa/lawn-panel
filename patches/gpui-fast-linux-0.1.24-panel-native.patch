@@ -8,25 +8,11 @@
 +#[cfg(feature = "wayland")]
 +pub use linux::{
 +    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
-+    NativeWaylandWindow, native_wayland_window,
++    NativeWaylandPopup, NativeWaylandWindow, native_wayland_window,
 +};
---- a/src/linux.rs
-+++ b/src/linux.rs
-@@ -26,6 +26,11 @@
- pub(crate) use text_system::*;
- #[cfg(feature = "wayland")]
- pub(crate) use wayland::*;
-+#[cfg(feature = "wayland")]
-+pub use wayland::{
-+    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
-+    NativeWaylandWindow, native_wayland_window,
-+};
- #[cfg(feature = "x11")]
- pub(crate) use x11::*;
- 
 --- a/src/linux/platform.rs
 +++ b/src/linux/platform.rs
-@@ -662,7 +662,21 @@
+@@ -662,9 +662,37 @@
              .take()
              .expect("App is already running");
          event_loop
@@ -48,20 +34,23 @@
 +            })
              .log_err();
  
++        // A Wayland read/flush error terminates run() without a final
++        // post-dispatch turn. Retire native guests while the App is still
++        // available so no session authority can outlive that connection.
++        #[cfg(feature = "wayland")]
++        {
++            let client = match &*self.connection.borrow() {
++                DisplayConnection::Wayland(connection) => Some(connection.extension_client()),
++                _ => None,
++            };
++            if let Some(client) = client {
++                client.retire_native_extensions();
++            }
++        }
++
          let quit = self.with_common(|common| common.callbacks.quit.take());
---- a/src/linux/wayland.rs
-+++ b/src/linux/wayland.rs
-@@ -11,6 +11,10 @@
- mod layer_shell;
- 
- pub(crate) use client::*;
-+pub use client::{
-+    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
-+    NativeWaylandWindow, native_wayland_window,
-+};
- 
- use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
- 
+         if let Some(mut fun) = quit {
+             fun();
 --- a/src/linux/wayland/client.rs
 +++ b/src/linux/wayland/client.rs
 @@ -1,6 +1,6 @@
@@ -104,7 +93,7 @@
          crate::fast::composition::wayland::forget_input_surfaces(&mut state, &closed_window);
          if let Some(window) = state.mouse_focused_window.take()
              && !window.ptr_eq(&closed_window)
-@@ -886,6 +904,265 @@
+@@ -886,6 +904,314 @@
      }
  }
  
@@ -145,6 +134,16 @@
 +    pub height: i32,
 +    /// Advances only when the renderer successfully submits a new buffer.
 +    pub presentation_generation: u64,
++}
++
++/// Typed, configured surface of a live native AnchoredPopup. The GPUI
++/// platform continues to own its role, buffer attachments and commits.
++pub struct NativeWaylandPopup {
++    pub surface: wl_surface::WlSurface,
++    pub width: i32,
++    pub height: i32,
++    /// Only transparent popups should install a custom backdrop material.
++    pub transparent: bool,
 +}
 +
 +/// Optional layer-only override of GPUI's normal window blur. Region is in logical
@@ -227,7 +226,11 @@
 +    }
 +
 +    pub fn is_alive(&self) -> bool {
-+        self.with_window(|_| Some(())).is_some()
++        self.with_window(|window| {
++            let backend = window.surface().backend().upgrade()?;
++            backend.last_error().is_none().then_some(())
++        })
++        .is_some()
 +    }
 +
 +    /// Owned clone of the real Rust backend; callers may create an event queue and make
@@ -243,6 +246,31 @@
 +
 +    pub fn is_layer(&self) -> bool {
 +        self.with_window(|window| window.layer_surface()).is_some()
++    }
++
++    /// Get a typed native popup only if its actual GPUI parent chain reaches
++    /// the exact live layer window on this same connection. No foreign
++    /// wrapping, guessed object IDs, or unrelated toplevel surfaces.
++    pub fn popup_surface_for(&self, layer: &Self) -> Option<NativeWaylandPopup> {
++        if !Weak::ptr_eq(&self.client, &layer.client) {
++            return None;
++        }
++        let owner = self.client.upgrade()?;
++        let state = owner.try_borrow().ok()?;
++        let anchor = state.windows.get(&layer.surface)?;
++        if !anchor.native_access_live() || anchor.layer_surface().is_none() {
++            return None;
++        }
++        let window = state.windows.get(&self.surface)?;
++        let popup = window.native_popup_surface()?;
++        let mut parent = window.native_popup_parent()?;
++        for _ in 0..32 {
++            if parent == layer.surface {
++                return Some(popup);
++            }
++            parent = state.windows.get(&parent)?.native_popup_parent()?;
++        }
++        None
 +    }
 +
 +    pub fn presented_layer(&self) -> Option<NativeWaylandLayer> {
@@ -340,6 +368,16 @@
 +}
 +
 +impl WaylandClientStatePtr {
++    /// The native event loop can return an I/O error before its next
++    /// post-dispatch callback. Retire guest ownership before App shutdown;
++    /// do not start another watcher, roundtrip or idle polling loop.
++    pub(crate) fn retire_native_extensions(&self) {
++        if let Some(owner) = self.0.upgrade() {
++            let retired = std::mem::take(&mut owner.borrow_mut().native_extensions);
++            drop(retired);
++        }
++    }
++
 +    pub(crate) fn dispatch_native_extensions(&self) {
 +        let Some(owner) = self.0.upgrade() else {
 +            return;
@@ -370,7 +408,7 @@
  /// A connection to the Wayland compositor.
  ///
  /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
-@@ -905,6 +1182,7 @@
+@@ -905,6 +1231,7 @@
          }
  
          let mut state = self.0.borrow_mut();
@@ -378,7 +416,7 @@
          state.windows.clear();
  
          if let Some(wl_pointer) = &state.wl_pointer {
-@@ -1072,6 +1350,11 @@
+@@ -1072,6 +1399,11 @@
  
          let state = Rc::new(RefCell::new(WaylandClientState {
              serial_tracker: SerialTracker::new(),
@@ -390,7 +428,7 @@
              globals,
              gpu_context,
              compositor_gpu,
-@@ -1246,6 +1529,11 @@
+@@ -1246,6 +1578,11 @@
              "failed to register Wayland connection source",
          )?;
  
@@ -402,7 +440,7 @@
          Ok(client)
      }
  
-@@ -1978,6 +2266,9 @@
+@@ -1978,6 +2315,9 @@
          {
              let client = state.get_client();
              let mut state = client.borrow_mut();
@@ -412,7 +450,7 @@
              if capabilities.contains(wl_seat::Capability::Keyboard) {
                  let keyboard = seat.get_keyboard(qh, ());
  
-@@ -2445,6 +2736,10 @@
+@@ -2445,6 +2785,10 @@
                  surface_y,
                  ..
              } => {
@@ -423,7 +461,7 @@
                  let position = point(px(surface_x as f32), px(surface_y as f32));
                  let position = crate::fast::composition::wayland::pointer_position(
                      &mut state,
-@@ -2488,6 +2783,11 @@
+@@ -2488,6 +2832,11 @@
                  }
              }
              wl_pointer::Event::Leave { .. } => {
@@ -435,7 +473,7 @@
                  if let Some(focused_window) = state.mouse_focused_window.clone() {
                      let input = PlatformInput::MouseExited(MouseExitEvent {
                          position: state.mouse_location.unwrap(),
-@@ -2574,6 +2874,32 @@
+@@ -2574,6 +2923,32 @@
                          .mouse_focused_window
                          .as_ref()
                          .map(|window| window.surface());
@@ -553,10 +591,41 @@
              frame_ping,
          });
  
-@@ -938,6 +953,104 @@
+@@ -938,6 +953,135 @@
          self.state.borrow().surface_state.layer_surface().cloned()
      }
  
++    /// Exact native parent of a live GPUI AnchoredPopup.
++    pub(super) fn native_popup_parent(&self) -> Option<ObjectId> {
++        if !self.native_access_live() {
++            return None;
++        }
++        let state = self.state.try_borrow().ok()?;
++        if !matches!(state.surface_state, WaylandSurfaceState::Popup(_)) {
++            return None;
++        }
++        let parent = state.parent.as_ref()?.clone();
++        drop(state);
++        let id = parent.state.try_borrow().ok()?.surface.id();
++        Some(id)
++    }
++
++    pub(super) fn native_popup_surface(&self) -> Option<super::NativeWaylandPopup> {
++        if !self.native_access_live() || !self.is_configured() {
++            return None;
++        }
++        let state = self.state.try_borrow().ok()?;
++        if !matches!(state.surface_state, WaylandSurfaceState::Popup(_)) {
++            return None;
++        }
++        Some(super::NativeWaylandPopup {
++            surface: state.surface.clone(),
++            width: f32::from(state.bounds.size.width).floor() as i32,
++            height: f32::from(state.bounds.size.height).floor() as i32,
++            transparent: state.background_appearance == WindowBackgroundAppearance::Transparent,
++        })
++    }
++
 +    pub(super) fn native_access_live(&self) -> bool {
 +        !self.native_closed.get()
 +    }
@@ -658,7 +727,7 @@
      /// This window's xdg window geometry in surface-local coordinates. Child popup anchor
      /// rectangles are relative to it, while gpui coordinates are surface-local.
      pub(crate) fn window_geometry(&self) -> Bounds<Pixels> {
-@@ -1611,6 +1724,9 @@
+@@ -1611,6 +1755,9 @@
      }
  
      pub(crate) fn close(&self) {
@@ -668,7 +737,7 @@
          let state = self.state.borrow();
          // Closing is deferred to a task, which can run after the client is dropped by a switch to
          // headless mode. The client's window map, and so any child window, is gone with it.
-@@ -2144,6 +2260,12 @@
+@@ -2144,6 +2291,12 @@
          }
          if renderer.draw(scene) {
              state.presentation = PresentationState::Presented;
@@ -681,7 +750,7 @@
              self.0.frame_loop.set(FrameLoop::AwaitingCallback);
          } else {
              state.presentation = state.presentation.failed();
-@@ -2520,6 +2642,75 @@
+@@ -2520,6 +2673,75 @@
          state.surface.set_opaque_region(None);
      }
  
@@ -757,3 +826,30 @@
      // Prefer the ext-background-effect protocol, as it is DE agnostic and
      // replaces the deprecated kde-blur protocol, which is no longer supported
      // since KDE Plasma 6.7.
+--- a/src/linux/wayland.rs
++++ b/src/linux/wayland.rs
+@@ -11,6 +11,10 @@
+ mod layer_shell;
+ 
+ pub(crate) use client::*;
++pub use client::{
++    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
++    NativeWaylandPopup, NativeWaylandWindow, native_wayland_window,
++};
+ 
+ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+ 
+--- a/src/linux.rs
++++ b/src/linux.rs
+@@ -26,6 +26,11 @@
+ pub(crate) use text_system::*;
+ #[cfg(feature = "wayland")]
+ pub(crate) use wayland::*;
++#[cfg(feature = "wayland")]
++pub use wayland::{
++    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
++    NativeWaylandPopup, NativeWaylandWindow, native_wayland_window,
++};
+ #[cfg(feature = "x11")]
+ pub(crate) use x11::*;
+ 
