@@ -117,8 +117,12 @@ Wayland socket with the pinned headless compositor and its narrow status
 bootstrap prerequisite: a real 1920×32 layer, measured producer slot, actual
 focused menu popup and exactly one real-pointer leaf activation, followed by
 seat withdrawal and re-admission. The released server's idle lease transport
-retirement remains a separate compatibility issue; no hardware, user's display,
-PipeWire daemon, system bus/device mutation or live tray session was used.
+retirement requires a separate narrow server compatibility fix. With both
+prerequisites in an isolated exact source checkout, the current production
+Panel passed all three actual shutdown modes, including cooperative normal
+exit on lease EOF and terminal server shutdown without a signal. See the
+[reproducible native fixture](ci/native-e2e/README.md). No hardware, user's
+display, PipeWire daemon, system bus/device mutation or live tray session was used.
 
 ## Verification
 

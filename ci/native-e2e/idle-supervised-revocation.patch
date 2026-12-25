@@ -1,0 +1,217 @@
+diff --git a/src/wayland/privileged_client.rs b/src/wayland/privileged_client.rs
+index 0128a3a..0c6e045 100644
+--- a/src/wayland/privileged_client.rs
++++ b/src/wayland/privileged_client.rs
+@@ -255,10 +255,7 @@ impl<S: 'static> Drop for SupervisedShellLease<S> {
+             }
+         }
+         if let Some(server) = self.server.upgrade() {
+-            server
+-                .handle()
+-                .backend_handle()
+-                .kill_client(id, DisconnectReason::ConnectionClosed);
++            server.disconnect_client(id);
+         }
+     }
+ }
+@@ -359,6 +356,113 @@ mod tests {
+             let _ = self.0.wait();
+         }
+     }
++    #[test]
++    fn revoked_idle_supervised_connection_closes_peer_and_drains_backend() {
++        verify_revoked_connection(0);
++    }
++
++    #[test]
++    fn revoked_supervised_connection_among_ready_peers_does_not_strand_dispatch() {
++        verify_revoked_connection(40);
++    }
++
++    #[test]
++    fn shutdown_drains_last_revoked_lease_without_an_intervening_dispatch() {
++        use std::io::Read;
++        let server = Server::new(()).unwrap();
++        let owner = PrivilegedClients::new(&server);
++        let gate = owner.gate();
++        let (mut peer, lease) = owner
++            .supervised_shell_connections()
++            .create(ShellComponent::Panel)
++            .unwrap();
++        lease.activate(std::process::id()).unwrap();
++        peer.set_nonblocking(true).unwrap();
++        let client = lease.client.clone();
++        let id = client.id();
++        let backend = server.handle().backend_handle();
++        drop(lease);
++        assert!(!gate.is_any_supervised_shell(&client));
++        assert_eq!(server.tracked_client_count(), 0);
++        assert_eq!(peer.read(&mut [0; 1]).unwrap(), 0);
++        // The real supervisor can go straight to ordered shutdown without
++        // pumping the loop between authority revocation and display stop.
++        server.shutdown().unwrap();
++        assert!(backend.get_client_data(id).is_err());
++        server.shutdown().unwrap();
++    }
++
++    fn verify_revoked_connection(ready_peers: usize) {
++        use std::{
++            io::{Read, Write},
++            time::Duration,
++        };
++
++        let server = Server::new(()).unwrap();
++        let owner = PrivilegedClients::new(&server);
++        let gate = owner.gate();
++        let factory = owner.supervised_shell_connections();
++        let (mut peer, panel) = factory.create(ShellComponent::Panel).unwrap();
++        let (mut sibling_peer, sibling) = factory.create(ShellComponent::Dock).unwrap();
++        peer.set_nonblocking(true).unwrap();
++        sibling_peer.set_nonblocking(true).unwrap();
++        panel.activate(std::process::id()).unwrap();
++        sibling.activate(std::process::id()).unwrap();
++        let old = panel.client.clone();
++        let old_id = old.id();
++        let handle = server.handle().backend_handle();
++
++        // No client traffic is necessary to retire a supervised connection.
++        assert_eq!(server.dispatch(Duration::ZERO).unwrap(), 0);
++        assert!(gate.is_supervised_shell(&old, ShellComponent::Panel));
++        assert_eq!(
++            peer.read(&mut [0u8; 1]).unwrap_err().kind(),
++            io::ErrorKind::WouldBlock
++        );
++
++        // Make unrelated clients ready before the revoked fd, exceeding
++        // one backend epoll batch. A retained duplicate of a dead client
++        // must not strand an old HUP registration or starve live clients.
++        let request: Vec<u8> = [1u32, 12u32 << 16, 2u32]
++            .into_iter()
++            .flat_map(u32::to_ne_bytes)
++            .collect(); // wl_display.sync(new wl_callback@2)
++        let mut unrelated = Vec::new();
++        for _ in 0..ready_peers {
++            let (accepted, mut remote) = UnixStream::pair().unwrap();
++            let client = server.insert_client(accepted).unwrap();
++            remote.write_all(&request).unwrap();
++            unrelated.push((client, remote));
++        }
++        drop(panel);
++        assert!(!gate.is_any_supervised_shell(&old));
++        assert!(server.is_client_destroyed(&old_id));
++        assert_eq!(peer.read(&mut [0u8; 1]).unwrap(), 0);
++        assert!(gate.is_supervised_shell(&sibling.client, ShellComponent::Dock));
++        assert_eq!(
++            sibling_peer.read(&mut [0u8; 1]).unwrap_err().kind(),
++            io::ErrorKind::WouldBlock
++        );
++        // Normal dispatch retires actual backend state, not only tracker
++        // authority, and still services every unrelated pending request.
++        assert!(server.dispatch(Duration::ZERO).unwrap() >= unrelated.len());
++        server.flush().unwrap();
++        assert!(handle.get_client_data(old_id).is_err());
++        assert_eq!(server.tracked_client_count(), unrelated.len() + 1);
++        for (client, _) in &unrelated {
++            assert!(handle.get_client_data(client.id()).is_ok());
++        }
++        assert_eq!(server.dispatch(Duration::ZERO).unwrap(), 0);
++
++        // A replacement receives a genuinely new generation; old client
++        // identity never recovers even if its peer remained open.
++        let (_replacement_peer, replacement) = factory.create(ShellComponent::Panel).unwrap();
++        replacement.activate(std::process::id()).unwrap();
++        assert!(!gate.is_any_supervised_shell(&old));
++        assert!(gate.is_supervised_shell(&replacement.client, ShellComponent::Panel));
++        server.shutdown().unwrap();
++    }
++
+     #[test]
+     fn supervised_roles_require_live_process_and_same_exact_private_connection() {
+         let server = Server::new(()).unwrap();
+diff --git a/src/wayland/server.rs b/src/wayland/server.rs
+index 2304a36..b19193a 100644
+--- a/src/wayland/server.rs
++++ b/src/wayland/server.rs
+@@ -18,6 +18,7 @@ use std::{
+     cell::{Cell, RefCell},
+     collections::HashMap,
+     io,
++    net::Shutdown,
+     os::{
+         fd::{AsFd, BorrowedFd},
+         unix::net::UnixStream,
+@@ -86,6 +87,9 @@ pub struct Server<S: 'static> {
+     hook: RefCell<Option<LoopHook>>,
+     settings: RefCell<HashMap<ClientId, ClientSettings>>,
+     writes: RefCell<HashMap<ClientId, ClientWrite>>,
++    // A revoked client's tracker entry disappears before native cleanup.
++    // Retain exact pending IDs until cleanup or ordered terminal shutdown.
++    disconnected: RefCell<Vec<ClientId>>,
+     closed: Cell<bool>,
+     dispatching: Cell<bool>,
+     flushing: Cell<bool>,
+@@ -124,6 +128,7 @@ impl<S: 'static> Server<S> {
+             hook: RefCell::default(),
+             settings: RefCell::default(),
+             writes: RefCell::default(),
++            disconnected: RefCell::default(),
+             closed: Cell::new(false),
+             dispatching: Cell::new(false),
+             flushing: Cell::new(false),
+@@ -266,7 +271,40 @@ impl<S: 'static> Server<S> {
+             .insert(client.id(), ClientWrite { fd, watched: false });
+         Ok(client)
+     }
++    /// Close an intentionally revoked connection, even when its peer is idle.
++    /// A Rust wayland-backend kill marks the client dead immediately but
++    /// defers object/socket destruction until dispatch sees readiness.
++    /// The caller owns this exact Server's connection lease; a ClientId is
++    /// backend-scoped and must not be taken from another Display.
++    pub(super) fn disconnect_client(&self, client: ClientId) {
++        // Release the exact server-owned duplicate before backend cleanup.
++        // Otherwise a killed fd removed in a different epoll batch can keep
++        // delivering HUP on the backend's old registration indefinitely.
++        let write = self.writes.borrow_mut().remove(&client);
++        if let Some(write) = &write
++            && write.watched
++        {
++            let _ = epoll::delete(&self.epoll, &write.fd);
++        }
++        if !self.is_client_destroyed(&client) {
++            self.display_handle
++                .backend_handle()
++                .kill_client(client.clone(), DisconnectReason::ConnectionClosed);
++            self.disconnected.borrow_mut().push(client);
++        }
++        // No display/state borrow or synchronous dispatch is needed here.
++        // Shutdown affects every alias of the accepted endpoint and wakes
++        // normal dispatch even when the child's endpoint was transferred.
++        if let Some(write) = write {
++            let _ = write.fd.shutdown(Shutdown::Both);
++        }
++    }
++
+     fn remove_dead_clients(&self) {
++        let handle = self.display_handle.backend_handle();
++        self.disconnected
++            .borrow_mut()
++            .retain(|client| handle.get_client_data(client.clone()).is_ok());
+         self.settings
+             .borrow_mut()
+             .retain(|client, _| !self.tracker.is_client_destroyed(client));
+@@ -440,11 +478,14 @@ impl<S: 'static> Server<S> {
+         self.serial_tracker.shutdown();
+         self.sockets.borrow_mut().clear();
+         self.writes.borrow_mut().clear();
+-        let clients = self.tracker.clients();
++        let mut clients = self.tracker.clients();
+         let handle = self.display_handle.backend_handle();
+         for id in &clients {
+             handle.kill_client(id.clone(), DisconnectReason::ConnectionClosed);
+         }
++        // If the supervisor just dropped its last lease, the tracker is
++        // already empty but that backend client can still own objects.
++        clients.append(&mut *self.disconnected.borrow_mut());
+         // The Rust backend's single client dispatch drains pending
+         // destructors even if the client has just been marked killed.
+         let _client_work = ClientWorkScope::new();

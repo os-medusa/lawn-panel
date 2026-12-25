@@ -1,0 +1,3 @@
+6a2982644e183ff5cadc389f338ffcd73a8ba98572173ff7a2e91aea9b6beaab  status-bootstrap.patch
+805874e71134804c5268e081391ed2ef11c27be9563e46e26203fe92acde8662  idle-supervised-revocation.patch
+4ed1c04413fc2c833a6652056f62c64eedcc2bc605f48b230adf03f9b850c3c8  actual-panel-subprocess.patch

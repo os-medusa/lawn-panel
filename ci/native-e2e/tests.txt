@@ -1,0 +1,7 @@
+normal wayland::protocols::status_host::tests::supervised_status_host_confines_slots_and_revokes_on_seat_loss
+normal wayland::privileged_client::tests::revoked_idle_supervised_connection_closes_peer_and_drains_backend
+normal wayland::privileged_client::tests::revoked_supervised_connection_among_ready_peers_does_not_strand_dispatch
+normal wayland::privileged_client::tests::shutdown_drains_last_revoked_lease_without_an_intervening_dispatch
+ignored wayland::protocols::global_menu::tests::supervised_native_panel_subprocess_uses_live_menu_and_status_hosts
+ignored wayland::protocols::global_menu::tests::supervised_native_panel_subprocess_exits_on_lease_disconnect
+ignored wayland::protocols::global_menu::tests::supervised_native_panel_subprocess_exits_on_terminal_server_shutdown

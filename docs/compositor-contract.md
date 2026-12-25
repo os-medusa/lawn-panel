@@ -74,7 +74,12 @@ producer placement, actual focused application popup and exactly one pointer
 leaf action, seat withdrawal and re-admission all passed. An idle killed
 server-side transport retained its backend socket, so lease-drop-only child
 exit was not established on that server. The production supervisor
-independently revokes, terminates and reaps its child. A narrow server EOF
-compatibility fix is separate from the released server. Full current
-subprocess retirement and physical compositor rendering remain separate
-gates; neither follows from source-only tests.
+independently revokes, terminates and reaps its child. With the narrow server
+EOF compatibility fix in the isolated pinned source checkout, the current
+production Panel also passed all three full real subprocess modes:
+production revocation/terminate/reap, cooperative lease-only EOF and actual
+terminal server shutdown (both cooperative exits were code 0, not signaled).
+All three verified exact backend, layer, status and menu retirement. The
+[optional source CI fixture](../ci/native-e2e/README.md) reproduces that gate
+against the exact source and compatibility patches, which are not yet in the
+released compositor. Physical compositor/backdrop rendering remains separate.

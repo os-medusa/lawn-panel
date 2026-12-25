@@ -1,0 +1,608 @@
+diff --git a/src/wayland/protocols/global_menu.rs b/src/wayland/protocols/global_menu.rs
+index f807c12..9f5322d 100644
+--- a/src/wayland/protocols/global_menu.rs
++++ b/src/wayland/protocols/global_menu.rs
+@@ -1456,4 +1456,603 @@ mod tests {
+         runtime.shutdown();
+         drop(panel_lease);
+     }
++
++    /// Actual production Panel executable, real GPUI Wayland connection and
++    /// native serial/role ownership over an inherited isolated socketpair.
++    /// This deliberately does not weaken production DRM/installation trust or
++    /// register external shell owners in ordinary --no-drm startup.
++    #[test]
++    #[ignore = "requires an explicitly built native lawn-panel and isolated lavapipe ICD"]
++    fn supervised_native_panel_subprocess_uses_live_menu_and_status_hosts() {
++        run_supervised_native_panel(PanelTeardown::ProductionStop);
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly built native lawn-panel and isolated lavapipe ICD"]
++    fn supervised_native_panel_subprocess_exits_on_lease_disconnect() {
++        run_supervised_native_panel(PanelTeardown::LeaseDisconnect);
++    }
++
++    #[test]
++    #[ignore = "requires an explicitly built native lawn-panel and isolated lavapipe ICD"]
++    fn supervised_native_panel_subprocess_exits_on_terminal_server_shutdown() {
++        run_supervised_native_panel(PanelTeardown::ServerShutdown);
++    }
++
++    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
++    enum PanelTeardown {
++        ProductionStop,
++        LeaseDisconnect,
++        ServerShutdown,
++    }
++
++    fn run_supervised_native_panel(teardown: PanelTeardown) {
++        use crate::{
++            compositor::{shm_pool::ShmPool, surface::SurfaceBuffer},
++            core::{
++                compositor_options::CompositorOptions,
++                headless_shell::{HeadlessShell, HeadlessShellDependencies},
++                main_loop::MainLoop,
++                wallpaper_runtime::{WallpaperDependencies, WallpaperRuntime},
++            },
++            input::{evdev_codes as evdev, input_method_settings::InputMethodSettings},
++            render::texture::PixelFormat,
++            wayland::protocols::{
++                panel_appearance::PanelAppearanceRuntime, status_host::create_status_host_global,
++            },
++            wm::{
++                status_items::{StatusItem, StatusItemClient},
++                window_manager::WindowInit,
++            },
++        };
++        use lawn_toolkit::base::{
++            application_registry::ApplicationRegistry,
++            geometry::{Point, PointF, Size},
++            process::Process,
++            uuid::Uuid,
++        };
++        use std::{
++            ffi::OsString,
++            fs::{self, File},
++            os::{fd::AsFd, unix::fs::PermissionsExt},
++            path::{Path, PathBuf},
++            thread,
++            time::{Duration, Instant},
++        };
++        struct PrivateDir(PathBuf);
++        impl Drop for PrivateDir {
++            fn drop(&mut self) {
++                let _ = fs::remove_dir_all(&self.0);
++            }
++        }
++        let binary = PathBuf::from(
++            std::env::var_os("LAWN_PANEL_E2E_BIN")
++                .expect("LAWN_PANEL_E2E_BIN must identify the built production Panel"),
++        );
++        assert!(binary.is_absolute() && binary.is_file());
++        let icd = PathBuf::from(
++            std::env::var_os("LAWN_PANEL_E2E_ICD")
++                .expect("LAWN_PANEL_E2E_ICD must identify the isolated lavapipe ICD JSON"),
++        );
++        assert!(icd.is_absolute() && icd.is_file());
++        assert!(fs::read_to_string(&icd).unwrap().contains("vulkan_lvp"));
++        let private = PrivateDir(
++            std::env::temp_dir().join(format!("lawn-panel-native-e2e-{}", Uuid::generate())),
++        );
++        fs::create_dir(&private.0).unwrap();
++        fs::set_permissions(&private.0, fs::Permissions::from_mode(0o700)).unwrap();
++        for name in [
++            "home",
++            "run",
++            "config",
++            "cache",
++            "data",
++            "state",
++            "wallpaper-cache",
++            "wallpaper-assets",
++        ] {
++            let path = private.0.join(name);
++            fs::create_dir(&path).unwrap();
++            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
++        }
++        let main = MainLoop::new().unwrap();
++        let ev = main.event_loop();
++        let options = CompositorOptions::parse(
++            &["lawn-compositor", "--no-drm", "--headless-outputs", "1"],
++            false,
++        )
++        .unwrap();
++        let shell = HeadlessShell::new(HeadlessShellDependencies {
++            options: &options,
++            event_loop: ev,
++            input_method_settings: Rc::new(InputMethodSettings::new(
++                Some(private.0.join("compositor.conf")),
++                vec![private.0.clone()],
++            )),
++            secure_settings: &private.0.join("services.conf"),
++            compositor_settings: &private.0.join("compositor.conf"),
++            shell_settings: &private.0.join("shell.conf"),
++            appearance_bus: None,
++            dependency_bindir: &private.0,
++            portal_backend: &private.0.join("no-portal"),
++            instance: "supervised-panel-subprocess-fixture",
++            persistent_keys: &[],
++        })
++        .unwrap();
++        let server = &shell.wayland.server;
++        // Explicit test-local registration of the actual production owners,
++        // not a new public or privileged headless runtime mode.
++        let wallpaper = WallpaperRuntime::attach(WallpaperDependencies {
++            event_loop: ev,
++            compositor: shell.compositor.clone(),
++            windows: shell.windows.clone(),
++            display: shell.display.clone(),
++            session: shell.session.clone(),
++            theme: shell.decoration.theme.clone(),
++            appearance_bus: None,
++            cache_directory: private.0.join("wallpaper-cache"),
++            services_settings: private.0.join("services.conf"),
++            shell_settings: private.0.join("shell.conf"),
++            managed_root: private.0.join("wallpaper-assets"),
++            location_settings: private.0.join("wallpaper.conf"),
++        })
++        .unwrap();
++        assert!(!wallpaper.panel_appearance_snapshot().1.is_empty());
++        let privileges = &shell.wayland.restricted.privileged;
++        let appearance =
++            PanelAppearanceRuntime::register(server, &wallpaper, &shell.session, privileges.gate())
++                .unwrap();
++        let status_global = create_status_host_global(
++            server,
++            shell.windows.status_items(),
++            &shell.session,
++            privileges.gate(),
++        )
++        .unwrap();
++        let status_registry = server
++            .with_state(|s| s.status_host_global.clone())
++            .unwrap()
++            .unwrap();
++        status_registry.follow_appearance(&wallpaper);
++        let menu = GlobalMenuRuntime::register(
++            server,
++            ev,
++            &shell.windows,
++            &shell.session,
++            privileges.gate(),
++            None,
++        )
++        .unwrap();
++        let applications = RegistryApplications::with_registry(
++            ev,
++            ApplicationRegistry::create(ev, vec![], vec![]),
++            vec![],
++        );
++        menu.ensure_source_with(&shell.compositor, applications)
++            .unwrap();
++        let mut application = item(1, 0, vec![2]);
++        application.role = MenuRole::Application;
++        application.label = "Fixture".into();
++        application.children_loaded = true;
++        let model = Rc::new(Model {
++            items: [item(0, -1, vec![1]), application, item(2, 1, vec![])]
++                .into_iter()
++                .map(|i| (i.id, i))
++                .collect(),
++            ..Default::default()
++        });
++        let focused = shell
++            .compositor
++            .mutate(|tree| {
++                let surface = tree.create_surface();
++                let w = shell
++                    .windows
++                    .create_window(
++                        tree,
++                        Some(surface),
++                        WindowInit {
++                            requested_size: Size::new(200, 100),
++                            title: "Fixture global menu".into(),
++                            application_id: "org.lawn.FixtureMenu".into(),
++                            ..Default::default()
++                        },
++                    )
++                    .unwrap();
++                tree.set_main_menu(surface, Some(model.clone()));
++                menu.source
++                    .borrow()
++                    .as_ref()
++                    .unwrap()
++                    .windows
++                    .activate(tree, w.id());
++                w
++            })
++            .unwrap();
++        for _ in 0..5 {
++            ev.dispatch().unwrap();
++        }
++        assert_eq!(menu.active_window(), focused.id());
++        server.start_on(ev).unwrap();
++        let (peer, lease) = privileges
++            .supervised_shell_connections()
++            .create(ShellComponent::Panel)
++            .unwrap();
++        let process = Process::new(ev);
++        process.set_output_forwarded(true);
++        let put = |name: &str, path: &Path| (OsString::from(name), path.as_os_str().to_owned());
++        let mut environment = vec![
++            put("HOME", &private.0.join("home")),
++            put("XDG_RUNTIME_DIR", &private.0.join("run")),
++            put("XDG_CONFIG_HOME", &private.0.join("config")),
++            put("XDG_CACHE_HOME", &private.0.join("cache")),
++            put("XDG_DATA_HOME", &private.0.join("data")),
++            put("XDG_STATE_HOME", &private.0.join("state")),
++            put(
++                "WAYLAND_DISPLAY",
++                &private.0.join("run/no-named-wayland-listener"),
++            ),
++            ("WAYLAND_SOCKET".into(), "3".into()),
++            ("PATH".into(), "/usr/bin:/bin".into()),
++            ("LANG".into(), "C.UTF-8".into()),
++            ("LIBGL_ALWAYS_SOFTWARE".into(), "1".into()),
++            ("WGPU_BACKEND".into(), "vulkan".into()),
++            put("VK_DRIVER_FILES", &icd),
++            put("VK_ICD_FILENAMES", &icd),
++            (
++                "DBUS_SESSION_BUS_ADDRESS".into(),
++                OsString::from(format!(
++                    "unix:path={}/run/no-session-bus",
++                    private.0.display()
++                )),
++            ),
++            (
++                "DBUS_SYSTEM_BUS_ADDRESS".into(),
++                OsString::from(format!(
++                    "unix:path={}/run/no-system-bus",
++                    private.0.display()
++                )),
++            ),
++        ];
++        // Optional explicit SDK locations from the isolated fixture runner,
++        // never inherit the host user's desktop/session environment.
++        for (from, to) in [
++            ("LAWN_PANEL_E2E_LD_LIBRARY_PATH", "LD_LIBRARY_PATH"),
++            ("LAWN_PANEL_E2E_FONTCONFIG_FILE", "FONTCONFIG_FILE"),
++            ("LAWN_PANEL_E2E_FONTCONFIG_PATH", "FONTCONFIG_PATH"),
++        ] {
++            if let Some(value) = std::env::var_os(from) {
++                environment.push((to.into(), value));
++            }
++        }
++        process.set_environment(environment);
++        let exit = Rc::new(Cell::new(None));
++        let child_exit = exit.clone();
++        process.on_finished(move |_, code, signal| child_exit.set(Some((code, signal))));
++        process.set_inherited_fd(Some(peer.as_fd())).unwrap();
++        let started = process.start(&binary, &["--panel"]);
++        process.set_inherited_fd(None).unwrap();
++        drop(peer);
++        started.unwrap();
++        lease.activate(process.pid().unwrap()).unwrap();
++        let pump = || {
++            ev.dispatch().unwrap();
++            server.flush().unwrap();
++            assert!(
++                server.last_error().is_none(),
++                "private server transport failed"
++            );
++            thread::sleep(Duration::from_millis(2));
++        };
++        let until = |stage: &str, ready: &dyn Fn() -> bool| {
++            let end = Instant::now() + Duration::from_secs(30);
++            while !ready() {
++                assert!(
++                    process.is_running(),
++                    "Panel exited at {stage}: {:?}",
++                    exit.get()
++                );
++                assert!(Instant::now() < end, "Panel fixture deadline: {stage}");
++                pump();
++            }
++            eprintln!("supervised Panel E2E: reached {stage}");
++        };
++        let items = shell.windows.status_items();
++        until(
++            "real supervised menu binding and metadata-only status host",
++            &|| {
++                menu.binding
++                    .borrow()
++                    .as_ref()
++                    .is_some_and(|binding| binding.resource.upgrade().is_ok())
++                    && items.external_host_surface().is_some()
++            },
++        );
++        let bar = items.external_host_surface().unwrap();
++        assert!(shell.compositor.read(|tree| tree.is_mapped(bar)));
++        eprintln!(
++            "supervised Panel E2E: mapped native layer content {:?}",
++            shell
++                .compositor
++                .read(|tree| tree.surface(bar).unwrap().content_size())
++        );
++        assert_eq!(
++            shell
++                .compositor
++                .read(|tree| tree.surface(bar).unwrap().content_size().height),
++            32
++        );
++        assert!(
++            shell
++                .windows
++                .windows()
++                .iter()
++                .any(|w| w.role() == WindowRole::Layer
++                    && w.root_surface() == Some(bar)
++                    && w.is_visible())
++        );
++        assert!(
++            items.external_bar_surface().is_none(),
++            "metadata host must not invent an area"
++        );
++        let serial = Rc::new(Cell::new(0u32));
++        let config = serial.clone();
++        let file = File::from(
++            rustix::fs::memfd_create(
++                "actual-panel-status-fixture",
++                rustix::fs::MemfdFlags::CLOEXEC,
++            )
++            .unwrap(),
++        );
++        file.set_len(40 * 32 * 4).unwrap();
++        let pool = ShmPool::create(file.into(), 40 * 32 * 4).unwrap();
++        let image: Rc<dyn SurfaceBuffer> = Rc::new(
++            pool.create_buffer(Size::new(40, 32), 0, 160, PixelFormat::Bgrx8888)
++                .unwrap(),
++        );
++        let (status, status_surface) = shell
++            .compositor
++            .mutate(|tree| {
++                let root = tree.create_surface();
++                let status = StatusItem::new(
++                    tree,
++                    items,
++                    root,
++                    "live-test-status".into(),
++                    StatusItemClient {
++                        configure: Some(Rc::new(move |height, width| {
++                            assert_eq!(height, 32);
++                            assert!(width > 0);
++                            let next = config.get().checked_add(1).unwrap();
++                            config.set(next);
++                            next
++                        })),
++                        ..Default::default()
++                    },
++                )
++                .unwrap();
++                (status, root)
++            })
++            .unwrap();
++        let acknowledged = Cell::new(0u32);
++        let commit_status = || {
++            shell
++                .compositor
++                .mutate(|tree| {
++                    if acknowledged.get() != serial.get() {
++                        assert!(status.acknowledge_configure(serial.get()));
++                        acknowledged.set(serial.get());
++                    }
++                    tree.surface_mut(status_surface)
++                        .unwrap()
++                        .attach(Some(&image), Point::default());
++                    tree.commit(status_surface);
++                })
++                .unwrap()
++        };
++        assert_ne!(
++            serial.get(),
++            0,
++            "metadata host configures a real producer before area"
++        );
++        commit_status();
++        until(
++            "actual measured status slot submitted after Panel present",
++            &|| status.is_placed(),
++        );
++        assert_eq!(items.external_bar_surface(), Some(bar));
++        assert_eq!(status.width(), 40);
++        let click = |point: PointF, time: i64| {
++            shell
++                .compositor
++                .mutate(|tree| {
++                    shell.seat.on_pointer_motion(tree, time, point, None);
++                    shell
++                        .seat
++                        .on_pointer_button(tree, time + 1000, point, evdev::BTN_LEFT, true);
++                    shell
++                        .seat
++                        .on_pointer_button(tree, time + 2000, point, evdev::BTN_LEFT, false);
++                })
++                .unwrap()
++        };
++        // 46 source logical pixels for account, then the actual first
++        // Application menu root. No guessed coordinates for its child popup:
++        // read the actual mapped native client popup scene geometry below.
++        until("focused source menu published", &|| {
++            menu.published.borrow().permits(1, true)
++        });
++        click(PointF::new(60., 10.), 100000);
++        until("actual GPUI application menu open", &|| {
++            model.actions.borrow().contains(&(1, "open"))
++        });
++        let popup_rect = || {
++            let binding = menu.binding.borrow();
++            let client = binding.as_ref()?.resource.upgrade().ok()?.client()?.id();
++            let surfaces = server
++                .with_state(|state| {
++                    if state.xdg_popups.is_empty() {
++                        return vec![];
++                    }
++                    state
++                        .surface_resources
++                        .surfaces()
++                        .into_iter()
++                        .filter(|surface| {
++                            *surface != bar
++                                && state
++                                    .surface_resources
++                                    .resource_for_surface(*surface)
++                                    .and_then(|r| r.client())
++                                    .is_some_and(|c| c.id() == client)
++                        })
++                        .collect::<Vec<_>>()
++                })
++                .ok()?;
++            shell.compositor.read(|tree| {
++                surfaces
++                    .into_iter()
++                    .filter(|id| tree.is_mapped(*id))
++                    .filter_map(|id| {
++                        tree.surface_node(id)
++                            .and_then(|node| node.with(|view| view.absolute_geometry()))
++                    })
++                    .find(|rect| rect.y() >= 32 && rect.width() >= 100 && rect.height() >= 26)
++            })
++        };
++        until("mapped real native submenu popup", &|| {
++            popup_rect().is_some()
++        });
++        let popup = popup_rect().unwrap();
++        eprintln!("supervised Panel E2E: actual menu popup geometry {popup:?}");
++        click(
++            PointF::new(f64::from(popup.x() + 20), f64::from(popup.y() + 18)),
++            200000,
++        );
++        until("actual fresh-popup-pointer menu leaf activation", &|| {
++            model.actions.borrow().contains(&(2, "activate"))
++        });
++        assert_eq!(
++            model
++                .actions
++                .borrow()
++                .iter()
++                .filter(|action| **action == (2, "activate"))
++                .count(),
++            1
++        );
++        shell.session.set_seat_active(false);
++        assert!(!status.is_placed());
++        for _ in 0..100 {
++            pump();
++        }
++        assert!(items.external_host_surface().is_none());
++        assert!(menu.published.borrow().rows.is_empty());
++        // Re-admission creates a new scoped host; no retired placement survives.
++        shell.session.set_seat_active(true);
++        until("metadata host re-admission", &|| {
++            items.external_host_surface().is_some()
++        });
++        commit_status();
++        until("status producer placement after re-admission", &|| {
++            status.is_placed()
++        });
++        let client = menu
++            .binding
++            .borrow()
++            .as_ref()
++            .unwrap()
++            .resource
++            .upgrade()
++            .unwrap()
++            .client()
++            .unwrap();
++        let client_id = client.id();
++        let backend = server.handle().backend_handle();
++        let gate = privileges.gate();
++        assert!(gate.is_supervised_shell(&client, ShellComponent::Panel));
++        let last_bar = items.external_host_surface().unwrap();
++        // The real supervisor first revokes its exact socket authority,
++        // then signals and reaps. A separate cooperative regression requires
++        // no signal at all, both for a revoked lease and terminal server EOF.
++        if teardown == PanelTeardown::ServerShutdown {
++            server.shutdown().unwrap();
++        }
++        drop(lease);
++        assert!(!gate.is_any_supervised_shell(&client));
++        assert!(server.is_client_destroyed(&client_id));
++        let retirement = Instant::now() + Duration::from_secs(5);
++        loop {
++            if server.tracked_client_count() == 0
++                && backend.get_client_data(client_id.clone()).is_err()
++                && items.external_host_surface().is_none()
++                && items.external_bar_surface().is_none()
++                && !status.is_placed()
++                && menu.binding.borrow().is_none()
++                && menu.published.borrow().rows.is_empty()
++                && shell.compositor.read(|tree| !tree.is_mapped(last_bar))
++            {
++                break;
++            }
++            assert!(
++                Instant::now() < retirement,
++                "Panel backend/role/status/menu not retired after revocation ({teardown:?})"
++            );
++            if teardown == PanelTeardown::ServerShutdown {
++                // The private Display is already shut down; never flush it
++                // or send a signal to make this cooperative check pass.
++                ev.dispatch().unwrap();
++                thread::sleep(Duration::from_millis(2));
++            } else {
++                pump();
++            }
++        }
++        eprintln!(
++            "supervised Panel E2E: exact authority, backend client, layer, status and menu retired ({teardown:?})"
++        );
++        if teardown == PanelTeardown::ProductionStop {
++            if process.is_running() {
++                process.terminate();
++            }
++            let stop_wait = Duration::from_millis(500);
++            if !process.wait_for_finished(stop_wait).unwrap() {
++                let _ = process.kill();
++                assert!(process.wait_for_finished(stop_wait).unwrap());
++            }
++        } else {
++            let end = Instant::now() + Duration::from_secs(10);
++            while process.is_running() {
++                assert!(
++                    Instant::now() < end,
++                    "Panel did not retire cooperatively after terminal transport loss ({teardown:?})"
++                );
++                if teardown == PanelTeardown::ServerShutdown {
++                    ev.dispatch().unwrap();
++                    thread::sleep(Duration::from_millis(2));
++                } else {
++                    pump();
++                }
++            }
++            let (code, signaled) = exit.get().expect("cooperative exit not reaped");
++            assert!(!signaled, "Panel terminated by signal on EOF: {code}");
++            assert_eq!(code, 0, "Panel did not exit normally on EOF");
++        }
++        assert!(!process.is_running());
++        assert!(exit.get().is_some());
++        eprintln!(
++            "supervised Panel E2E: {teardown:?}, child exit {:?}",
++            exit.get()
++        );
++        shell
++            .compositor
++            .mutate(|tree| status.shutdown(tree))
++            .unwrap();
++        status_registry.shutdown();
++        server
++            .handle()
++            .remove_global::<ProtocolState>(status_global);
++        menu.shutdown();
++        appearance.shutdown();
++        wallpaper.shutdown();
++        shell.shutdown().unwrap();
++    }
+ }
