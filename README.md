@@ -30,15 +30,46 @@ Services are not represented by text diagnostics or fabricated status icons.
 - Settings links use the installed fixed executable and registered module
   names. Missing system services do not produce fictitious controls.
 
-This is a first visual parity stage, not a claim of full source behavior.
-The native compositor has real appearance, global-menu and status-host
-contracts; the stock GPUI client does not yet bind those contracts. The
-keyboard layout and native status surfaces therefore stay absent, rather
-than appearing as placeholders. The existing calendar is retained until the
-actual NotificationCenter owner is integrated. The source control center
-media, privacy, inactive-user, dark-theme setter, customized glass and
-additional device-routing features are not fabricated. No hardware or live
-user bus has been tested here.
+## Native supervised panel
+
+The default native-protocols build binds the actual same GPUI-owned Wayland
+connection after the first presented layer buffer. It consumes atomic
+focused-application menu, current-output appearance and status-host snapshots.
+Application leaf actions use a fresh native left-pointer press (no caller-
+supplied serial); keyboard/touch menu activation is not fabricated. The
+current output must be actually entered, unique and live; empty/revoked
+snapshots close popups and withdraw private content and notifications.
+
+- The source bar follows actual authorized fill/gradient, pure #000000
+  maximized state, and permitted blur. Gradient blur is limited to the
+  selected rounded entry geometry. Failed or unavailable effects use the
+  source fallback rather than a simulated blur.
+- Actual Keyboard1 settings owner supplies uppercase keyboard layout names;
+  choose only a current advertised layout. The same source zero-icon gap is
+  kept for the text entry. Real account/appearance owners provide settings
+  controls including dark mode. D-BusMenu leaf actions are checked against
+  the displayed unique-owner/path/revision/generation and a fresh GetLayout.
+  DBusMenu's Event request cannot carry a revision, so this is observed
+  stale-action rejection, not an atomic promise against a racing producer.
+- The current compositor status-host consumer is strict two-phase: bind
+  actual mapped role, receive metadata, then submit measured positive slot
+  area only after a successful matching native presentation. Published Lawn
+  compositor `ea549f9` does not yet produce metadata/configure producers
+  before a positive area, so real status slots require the narrow server
+  bootstrap compatibility fix; no artificial area is reserved here.
+- The notification center acquires the standard service only on a live
+  compositor-supervised active output; it never replaces another owner, does
+  not persist notification bodies, and clears authority on revocation.
+  Ordinary standalone preview retains the local calendar.
+
+This stage does not claim full Cutefish parity. Recording and unavailable
+session-power actions have no external authority yet; source media/privacy
+modules without actual owners are not fabricated. Original advanced popup
+glass/frost/morph and grouped/separate Look support require additional
+material/geometry integration; current popups use the source opaque fallback.
+The real original C++ reference workflow has rendered the pinned source;
+measured image/geometry comparison is separate from live Wayland/hardware
+acceptance. See [compositor contract](docs/compositor-contract.md).
 
 ## Build
 
@@ -57,9 +88,12 @@ cargo run --locked -- --theme light
 cargo run --locked -- --clock
 ```
 
-The preparation script verifies both exact Git commit IDs; its only
-disposable manifest substitution is the already-pinned Framework Toolkit
-git dependency to the sibling checkout under ignored `deps/`.
+The preparation script verifies both exact Git commit IDs and substitutes
+only the already-pinned Framework Toolkit sibling path. Native protocols
+also prepare the official GPUI Fast Linux 0.1.24 crate, authenticated by its
+locked archive SHA-256, with the narrow audited patch under ignored `deps/`.
+No Cargo cache or system GPUI installation is edited. See the native bridge
+patch for exact lifecycle hooks.
 
 Native mode requires `zwlr_layer_shell_v1`. See the [compositor contract](docs/compositor-contract.md).
 A different layer-shell compositor can host it. Both GUI modes connect the
@@ -74,10 +108,14 @@ The opt-in [visual capture harness](docs/visual-capture.md) draws the same
 production strip using GPUI's real WGPU headless renderer, with deterministic
 inputs. At 1x, 1.5x and 2x it passed 30 scenarios (39 real renders), including
 physical checked-plate geometry, opaque light/dark, pure black maximized and
-alpha-ramp inference from black/white captures (max 2/255 error). No original
-C++ executable screenshot was rendered in this run: the reference exporter
-is included for a future source-to-port comparison. This is source-contract
-qualification, not a claim of pixel-identical Wayland output.
+alpha-ramp inference from black/white captures (max 2/255 error). The independent original C++ reference workflow has now rendered the
+exact source (run 51842470227). The comparison with the first stock Panel
+artifact measured exact opaque/maximized center color, gradient alpha error
+at most 2/255, and matching checked-plate dimensions; text advance and
+rasterization still differ. The same production fixture also passed all
+30 scenarios (39 renders) after the source silhouette shadow and keyboard
+gap fixes. This remains source-contract qualification, not a claim of
+pixel-identical Wayland output.
 
 ```sh
 cargo test --locked --no-default-features

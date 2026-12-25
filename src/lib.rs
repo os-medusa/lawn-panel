@@ -11,8 +11,12 @@ pub mod bar;
 pub mod calendar_model;
 #[cfg(feature = "desktop")]
 mod clock_format;
+#[cfg(feature = "compositor-protocols")]
+pub mod compositor_protocols;
 #[cfg(feature = "desktop")]
 mod native_icu;
+#[cfg(feature = "tray")]
+pub mod notifications;
 #[cfg(feature = "gui")]
 pub mod panel_strip;
 pub mod settings;

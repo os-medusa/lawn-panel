@@ -7,6 +7,9 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
+mod shadow;
+mod shadow_mask;
+
 // Exact b9331fea source files and internal symlinks, verified by Git blob ID.
 // See assets/cutefish/NOTICE.md; the artwork retains its source licenses.
 include!("../assets/cutefish/embedded.rs");
@@ -204,10 +207,34 @@ fn lookup(path: &str) -> Option<(&'static str, &'static [u8])> {
 const MAX_CACHED_IMAGES: usize = 256;
 const MAX_DEVICE_SIDE: f32 = 512.;
 type CacheKey = (&'static str, i32, i32);
+#[derive(PartialEq, Eq, Hash)]
+enum ShadowSource {
+    Original(&'static str),
+    // A Toolkit glyph can be registered by name at runtime; keep the actual
+    // SVG identity, not a name that could now denote a different silhouette.
+    Glyph(Box<[u8]>),
+}
+#[derive(PartialEq, Eq, Hash)]
+struct ShadowKey {
+    source: ShadowSource,
+    width: u32,
+    height: u32,
+    scale: u32,
+}
 #[derive(Default)]
 struct ArtCache {
     renderer: Option<SvgRenderer>,
     images: HashMap<CacheKey, Arc<RenderImage>>,
+    shadows: HashMap<ShadowKey, Arc<RenderImage>>,
+}
+impl ArtCache {
+    fn make_room(&mut self) {
+        // One combined limit, not a second independent 256-image cache.
+        if self.images.len() + self.shadows.len() >= MAX_CACHED_IMAGES {
+            self.images.clear();
+            self.shadows.clear();
+        }
+    }
 }
 thread_local! {
     static ART: RefCell<ArtCache> = RefCell::new(ArtCache::default());
@@ -251,12 +278,79 @@ fn raster(art: (&'static str, &'static [u8]), device: (i32, i32)) -> Option<Arc<
                 SvgSize::ExactSize(size(DevicePixels(device.0), DevicePixels(device.1))),
             )
             .ok()?;
-        if cache.images.len() >= MAX_CACHED_IMAGES {
-            cache.images.clear();
-        }
+        cache.make_room();
         cache.images.insert(key, image.clone());
         Some(image)
     })
+}
+
+fn cached_shadow(
+    source: ShadowSource,
+    bytes: &[u8],
+    width: f32,
+    height: f32,
+    scale: f32,
+    geometry: &shadow::Geometry,
+) -> Option<Arc<RenderImage>> {
+    ART.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let key = ShadowKey {
+            source,
+            width: width.to_bits(),
+            height: height.to_bits(),
+            scale: scale.to_bits(),
+        };
+        if let Some(old) = cache.shadows.get(&key) {
+            return Some(old.clone());
+        }
+        let renderer = cache
+            .renderer
+            .get_or_insert_with(|| SvgRenderer::new(Arc::new(())));
+        let image = shadow::render(renderer, bytes, geometry)?;
+        cache.make_room();
+        cache.shadows.insert(key, image.clone());
+        Some(image)
+    })
+}
+
+fn light_symbol_shadow(
+    icon: Symbol,
+    scale: f32,
+    width: f32,
+    height: f32,
+) -> Option<(shadow::Geometry, Arc<RenderImage>)> {
+    let geometry = shadow::Geometry::new(width, height, scale)?;
+    let image = if let Symbol::Network(network) = icon
+        && network != Network::Wired
+    {
+        let name = network.glyph()?;
+        lawn_toolkit::ui::icon::with_glyph_data(&name, f64::from(height), |bytes| {
+            // Toolkit's built-in glyphs are tiny; bound any registered
+            // replacement before copying it into the shadow cache key.
+            if bytes.len() > 128 * 1024 {
+                return None;
+            }
+            cached_shadow(
+                ShadowSource::Glyph(bytes.into()),
+                bytes,
+                width,
+                height,
+                scale,
+                &geometry,
+            )
+        })??
+    } else {
+        let (path, bytes) = lookup(&asset_path(icon, Scope::Bar, true)?)?;
+        cached_shadow(
+            ShadowSource::Original(path),
+            bytes,
+            width,
+            height,
+            scale,
+            &geometry,
+        )?
+    };
+    Some((geometry, image))
 }
 
 fn empty(width: f32, height: f32) -> AnyElement {
@@ -381,14 +475,39 @@ pub fn symbol_sized(
     width: f32,
     height: f32,
 ) -> AnyElement {
-    art(
+    let face = art(
         icon,
         Scope::Bar,
         light_contents,
         scale_factor,
         width,
         height,
-    )
+    );
+    // Source BarIcon::updateLook only enables the black silhouette for light
+    // contents. The absolute shadow is outside the glyph's layout extent.
+    if !light_contents {
+        return face;
+    }
+    let Some((geometry, image)) = light_symbol_shadow(icon, scale_factor, width, height) else {
+        return face;
+    };
+    div()
+        .relative()
+        .w(px(width))
+        .h(px(height))
+        .flex_shrink_0()
+        .child(
+            img(image)
+                .absolute()
+                .left(px(geometry.position.0))
+                .top(px(geometry.position.1))
+                .w(px(geometry.logical_size.0))
+                .h(px(geometry.logical_size.1))
+                .object_fit(ObjectFit::Contain)
+                .opacity(shadow::OPACITY),
+        )
+        .child(face)
+        .into_any_element()
 }
 
 /// Detail/control-center art uses the source controlcenter variants (not the
@@ -514,6 +633,60 @@ mod tests {
                 asset.0
             );
         }
+    }
+
+    #[test]
+    fn light_symbol_shadows_use_source_padded_geometry_and_real_alpha() {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let volume = Symbol::Volume(Volume::High);
+            let (geometry, shadow) = light_symbol_shadow(volume, scale, 16., 16.).unwrap();
+            let padded = (44.0_f32 * scale).round() as i32;
+            assert_eq!(geometry.padded, (padded, padded));
+            assert_eq!(geometry.position, (-14., -13.));
+            assert_eq!(
+                shadow.size(0),
+                size(DevicePixels(padded), DevicePixels(padded))
+            );
+            let bits = shadow.as_bytes(0).unwrap();
+            let pixels = bits.as_chunks::<4>().0;
+            assert_eq!(pixels[0], [0, 0, 0, 0]);
+            assert!(pixels.iter().all(|rgba| rgba[0..3] == [0, 0, 0]));
+            assert!(pixels.iter().any(|rgba| rgba[3] > 0));
+            let outside_glyph = pixels.iter().enumerate().any(|(index, rgba)| {
+                let x = index as i32 % padded;
+                let y = index as i32 / padded;
+                rgba[3] != 0
+                    && (x < geometry.origin.0
+                        || y < geometry.origin.1
+                        || x >= geometry.origin.0 + geometry.glyph.0
+                        || y >= geometry.origin.1 + geometry.glyph.1)
+            });
+            assert!(
+                outside_glyph,
+                "shadow at scale {scale} must extend past the source glyph"
+            );
+            let (_, same) = light_symbol_shadow(volume, scale, 16., 16.).unwrap();
+            assert!(Arc::ptr_eq(&shadow, &same));
+            let (_, other) =
+                light_symbol_shadow(Symbol::Bluetooth { enabled: true }, scale, 16., 16.).unwrap();
+            assert_ne!(
+                shadow.as_bytes(0),
+                other.as_bytes(0),
+                "same rectangle, different real silhouettes"
+            );
+            let (_, wireless) =
+                light_symbol_shadow(Symbol::Network(Network::Signal(66)), scale, 16., 16.).unwrap();
+            assert_ne!(shadow.as_bytes(0), wireless.as_bytes(0));
+        }
+        let battery = shadow::Geometry::new(22., 16., 1.25).unwrap();
+        assert_eq!(battery.padded, (63, 55));
+        assert_eq!(battery.glyph, (27, 20));
+        assert_eq!(battery.position, (-14., -13.));
+        assert!(shadow::Geometry::new(512., 16., 1.).is_none());
+        ART.with(|cache| {
+            let cache = cache.borrow();
+            assert!(cache.images.len() + cache.shadows.len() <= MAX_CACHED_IMAGES);
+        });
     }
 
     #[test]

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Actual standalone GPUI top layer-shell MenuBar. The original source row
 //! geometry and artwork live in `lawn_panel::{bar,panel_strip,symbols}`.
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+use crate::application_menu::{self, ApplicationMenuView};
 use crate::calendar::CalendarPopup;
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+use crate::keyboard_menu::{self, KeyboardMenuView};
+#[cfg(all(feature = "native-protocols", feature = "tray"))]
+use crate::notification_center::NotificationCenter;
 #[cfg(feature = "desktop")]
 use crate::{
     control::{self, ControlPage, LiveState, QuickSettings},
@@ -18,6 +24,10 @@ use gpui::{
     layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions},
     px, size,
 };
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+use lawn_panel::compositor_protocols::MenuSnapshot;
+#[cfg(feature = "native-protocols")]
+use lawn_panel::compositor_protocols::{NativeLayerBlur, PanelSession, PanelSnapshot, StatusArea};
 use lawn_panel::{
     APP_ID, HEIGHT, Palette, ThemePreference, bar,
     panel_strip::{self, EntryKind, StripStyle},
@@ -37,7 +47,7 @@ use std::{
 };
 #[cfg(feature = "tray")]
 use {
-    crate::control::TrayMenuView,
+    crate::tray_menu::{self, TrayMenuView},
     gpui::{ObjectFit, StyledImage},
     lawn_panel::tray,
     std::sync::Arc,
@@ -144,6 +154,10 @@ impl Geometry {
             .get(key)
             .map_or(window.mouse_position().x, |b| b.origin.x + px(3.))
     }
+    #[cfg(any(feature = "native-protocols", feature = "tray"))]
+    fn bounds_for_popup(&self, key: &str) -> Option<Bounds<Pixels>> {
+        self.0.borrow().get(key).copied()
+    }
     fn hit(&self, position: gpui::Point<Pixels>) -> bool {
         self.0.borrow().values().any(|b| {
             position.x >= b.origin.x
@@ -170,6 +184,30 @@ struct Panel {
     #[cfg(feature = "desktop")]
     clock_wake: async_channel::Sender<()>,
     native: bool,
+    #[cfg(feature = "native-protocols")]
+    native_session: Option<Rc<PanelSession>>,
+    #[cfg(feature = "native-protocols")]
+    native_state: PanelSnapshot,
+    #[cfg(feature = "native-protocols")]
+    native_active: bool,
+    #[cfg(feature = "native-protocols")]
+    native_ever_authorized: bool,
+    #[cfg(feature = "native-protocols")]
+    _native_events: Option<Task<()>>,
+    #[cfg(feature = "native-protocols")]
+    window_background: WindowBackgroundAppearance,
+    #[cfg(all(feature = "native-protocols", feature = "tray"))]
+    notifications: NotificationCenter,
+    #[cfg(all(feature = "native-protocols", feature = "tray"))]
+    _notification_release: Subscription,
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    application_menu: PointerPopup,
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    menu_open: Option<(u32, i32)>,
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    menu_pending: Option<(u32, i32)>,
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    keyboard_menu: PointerPopup,
     geometry: Geometry,
     calendar: CalendarPopup,
     _appearance: Subscription,
@@ -191,6 +229,8 @@ struct Panel {
     #[cfg(feature = "tray")]
     active_tray: Option<tray::ItemId>,
     #[cfg(feature = "tray")]
+    pending_tray: Option<(tray::ItemId, Option<u64>)>,
+    #[cfg(feature = "tray")]
     tray_tinted: RefCell<TintedTrayImages>,
 }
 impl Panel {
@@ -207,11 +247,31 @@ impl Panel {
     }
     fn style(&self, window: &Window, cx: &App) -> StripStyle {
         let palette = self.palette(cx);
+        let fallback = bar::Appearance::fallback(palette);
+        #[cfg(feature = "native-protocols")]
+        let appearance = if self.native_active {
+            self.native_state
+                .current_appearance()
+                .map(|state| {
+                    bar::Appearance::from_compositor(
+                        state.fill_argb,
+                        state.has_gradient().then_some(state.gradient_argb),
+                        state.light_contents(),
+                        state.maximized(),
+                        state.blur_allowed(),
+                    )
+                })
+                .unwrap_or(fallback)
+        } else {
+            fallback
+        };
+        #[cfg(not(feature = "native-protocols"))]
+        let appearance = fallback;
         #[cfg(feature = "desktop")]
         {
             let theme = lawn_toolkit::ui::theme::Theme::current(cx);
             StripStyle {
-                appearance: bar::Appearance::fallback(palette),
+                appearance,
                 font_family: Some(theme.font_family.clone()),
                 small_radius: theme.small_radius as f32,
                 scale_factor: window.scale_factor(),
@@ -220,7 +280,7 @@ impl Panel {
         #[cfg(not(feature = "desktop"))]
         {
             StripStyle {
-                appearance: bar::Appearance::fallback(palette),
+                appearance,
                 font_family: None,
                 small_radius: 8.,
                 scale_factor: window.scale_factor(),
@@ -230,6 +290,24 @@ impl Panel {
     fn refresh_style(&self, cx: &mut App) {
         let palette = self.palette(cx);
         self.calendar.set_palette(palette, cx);
+        #[cfg(all(feature = "native-protocols", feature = "tray"))]
+        self.notifications.set_palette(palette, cx);
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        if let Some(handle) = self
+            .keyboard_menu
+            .visible_handle()
+            .and_then(|h| h.downcast::<KeyboardMenuView>())
+        {
+            let _ = handle.update(cx, |v, _, cx| v.set_palette(palette, cx));
+        }
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        if let Some(handle) = self
+            .application_menu
+            .visible_handle()
+            .and_then(|h| h.downcast::<ApplicationMenuView>())
+        {
+            let _ = handle.update(cx, |v, _, cx| v.set_palette(palette, cx));
+        }
         #[cfg(feature = "desktop")]
         {
             let snapshot = self.state.read(cx).snapshot.clone();
@@ -288,6 +366,8 @@ impl Panel {
             self.calendar.update_today(now.date(), cx);
             cx.notify();
         }
+        #[cfg(all(feature = "native-protocols", feature = "tray"))]
+        self.notifications.refresh_time(cx);
         self.prefs.clock_seconds
     }
     fn new(
@@ -346,6 +426,30 @@ impl Panel {
             clock_label: String::new(),
             prefs,
             native,
+            #[cfg(feature = "native-protocols")]
+            native_session: None,
+            #[cfg(feature = "native-protocols")]
+            native_state: PanelSnapshot::default(),
+            #[cfg(feature = "native-protocols")]
+            native_active: false,
+            #[cfg(feature = "native-protocols")]
+            native_ever_authorized: false,
+            #[cfg(feature = "native-protocols")]
+            _native_events: None,
+            #[cfg(feature = "native-protocols")]
+            window_background: WindowBackgroundAppearance::Opaque,
+            #[cfg(all(feature = "native-protocols", feature = "tray"))]
+            notifications: NotificationCenter::new(window, cx, false),
+            #[cfg(all(feature = "native-protocols", feature = "tray"))]
+            _notification_release: cx.on_release(|panel, cx| panel.notifications.retire(cx)),
+            #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+            application_menu: PointerPopup::new(window, cx, "Application menu"),
+            #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+            menu_open: None,
+            #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+            menu_pending: None,
+            #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+            keyboard_menu: PointerPopup::new(window, cx, "Keyboard layouts"),
             geometry: Default::default(),
             calendar: CalendarPopup::new(window, cx),
             _appearance: appearance,
@@ -371,12 +475,109 @@ impl Panel {
             #[cfg(feature = "tray")]
             active_tray: None,
             #[cfg(feature = "tray")]
+            pending_tray: None,
+            #[cfg(feature = "tray")]
             tray_tinted: Default::default(),
         };
         panel.refresh_style(cx);
+        #[cfg(feature = "native-protocols")]
+        if native {
+            // A real GPUI-owned layer and its first submitted buffer are
+            // established before the persistent, same-connection guest queue.
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = weak.update(cx, |panel, cx| panel.attach_native(window, cx));
+            });
+        }
         panel
     }
+    #[cfg(feature = "native-protocols")]
+    fn attach_native(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.native || self.native_session.is_some() {
+            return;
+        }
+        let Some((session, events)) = PanelSession::attach(window) else {
+            eprintln!(
+                "Native Panel consumer unavailable on this Wayland window; using local panel controls"
+            );
+            return;
+        };
+        self.native_session = Some(Rc::new(session));
+        let parent = window.window_handle();
+        self._native_events = Some(cx.spawn(async move |_, cx| {
+            while events.recv().await.is_ok() {
+                let Some(parent) = parent.downcast::<Panel>() else {
+                    break;
+                };
+                if parent
+                    .update(cx, |panel, window, cx| panel.native_changed(window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+        self.native_changed(window, cx);
+    }
+    #[cfg(feature = "native-protocols")]
+    fn native_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.native_session.as_ref().cloned() else {
+            return;
+        };
+        let authorized = session.is_authorized();
+        let next = session.snapshot();
+        let active = authorized && next.current_appearance().is_some();
+        let was_active = self.native_active;
+        self.native_ever_authorized |= authorized;
+        self.native_active = active;
+        if was_active && !active {
+            self.dismiss_all(cx);
+        }
+        #[cfg(all(feature = "native-protocols", feature = "tray"))]
+        self.notifications.set_authorized(cx, active);
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        if active {
+            self.sync_application_menu(&next, cx);
+        } else {
+            self.close_application_menu(cx);
+        }
+        self.native_state = next;
+        let appearance = self.style(window, cx).appearance;
+        let background = if appearance.opaque() {
+            WindowBackgroundAppearance::Opaque
+        } else if matches!(appearance.fill, bar::Fill::Gradient(_)) || !appearance.blur_allowed {
+            WindowBackgroundAppearance::Transparent
+        } else {
+            WindowBackgroundAppearance::Blurred
+        };
+        if self.window_background != background {
+            self.window_background = background;
+            window.set_background_appearance(background);
+        }
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        if active && let Some((revision, id)) = session.take_activation_requested() {
+            // App-requested opening only prepares a subtree, never activation.
+            // Wait for a measured current top-level row before choosing its anchor.
+            self.queue_application_menu(revision, id, cx);
+        }
+        cx.notify();
+    }
+    fn dismiss_native_popups(&mut self, cx: &mut Context<Self>) {
+        #[cfg(all(feature = "native-protocols", feature = "tray"))]
+        self.notifications.dismiss(cx);
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        {
+            self.close_application_menu(cx);
+            self.keyboard_menu.dismiss(cx);
+        }
+        #[cfg(not(any(
+            all(feature = "native-protocols", feature = "tray"),
+            all(feature = "native-protocols", feature = "desktop")
+        )))]
+        let _ = cx;
+    }
     fn dismiss_all(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_native_popups(cx);
         self.calendar.dismiss(cx);
         #[cfg(feature = "desktop")]
         {
@@ -386,14 +587,14 @@ impl Panel {
             self.pending_control = None;
         }
         #[cfg(feature = "tray")]
-        {
-            self.tray_menu.dismiss(cx);
-            self.active_tray = None;
-            self.state
-                .update(cx, |s, cx| s.tray_request(tray::Command::CloseMenu, cx));
-        }
+        self.dismiss_tray(cx);
     }
     fn calendar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        {
+            self.close_application_menu(cx);
+            self.keyboard_menu.dismiss(cx);
+        }
         #[cfg(feature = "desktop")]
         {
             self.controls.dismiss(cx);
@@ -402,9 +603,12 @@ impl Panel {
             self.pending_control = None;
         }
         #[cfg(feature = "tray")]
-        {
-            self.tray_menu.dismiss(cx);
-            self.active_tray = None;
+        self.dismiss_tray(cx);
+        #[cfg(all(feature = "native-protocols", feature = "tray"))]
+        if self.native_active {
+            self.calendar.dismiss(cx);
+            self.notifications.toggle(window, cx, self.palette(cx));
+            return;
         }
         self.calendar.toggle(window, cx, self.palette(cx));
     }
@@ -416,13 +620,11 @@ impl Panel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_native_popups(cx);
         self.calendar.dismiss(cx);
         self.user_menu.dismiss(cx);
         #[cfg(feature = "tray")]
-        {
-            self.tray_menu.dismiss(cx);
-            self.active_tray = None;
-        }
+        self.dismiss_tray(cx);
         if self.control_page == Some(page) && !self.controls.is_idle() {
             self.controls.dismiss(cx);
             self.control_page = None;
@@ -459,25 +661,37 @@ impl Panel {
     }
     #[cfg(feature = "desktop")]
     fn user_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_native_popups(cx);
         self.calendar.dismiss(cx);
         self.controls.dismiss(cx);
         self.control_page = None;
         self.pending_control = None;
         #[cfg(feature = "tray")]
-        {
-            self.tray_menu.dismiss(cx);
-            self.active_tray = None;
-        }
+        self.dismiss_tray(cx);
         let palette = self.palette(cx);
+        #[cfg(feature = "native-protocols")]
+        let authorized = self.native_active;
+        #[cfg(not(feature = "native-protocols"))]
+        let authorized = false;
         let opts = anchored_left_options(
             window,
             self.geometry.left("user", window),
             SESSION_MENU_WIDTH,
-            session_menu_height(false),
+            session_menu_height(authorized),
         );
         self.user_menu.toggle(opts, cx, move |_, cx| {
-            cx.new(|_| SessionMenuView::new(palette, false))
+            cx.new(|_| SessionMenuView::new(palette, authorized))
         });
+    }
+    #[cfg(feature = "tray")]
+    fn dismiss_tray(&mut self, cx: &mut Context<Self>) {
+        let active = self.active_tray.take().is_some() || self.pending_tray.is_some();
+        self.pending_tray = None;
+        self.tray_menu.dismiss(cx);
+        if active {
+            self.state
+                .update(cx, |s, cx| s.tray_request(tray::Command::CloseMenu, cx));
+        }
     }
     #[cfg(feature = "tray")]
     fn tray_action(
@@ -485,9 +699,10 @@ impl Panel {
         item: &tray::Item,
         right: bool,
         middle: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_native_popups(cx);
         self.calendar.dismiss(cx);
         self.controls.dismiss(cx);
         self.user_menu.dismiss(cx);
@@ -495,25 +710,24 @@ impl Panel {
         self.pending_control = None;
         let id = item.id.clone();
         if !middle && item.menu_path.is_some() && (right || item.item_is_menu) {
-            if self.tray_menu.visible_handle().is_some() {
-                self.tray_menu.dismiss(cx);
-                self.state
-                    .update(cx, |s, cx| s.tray_request(tray::Command::CloseMenu, cx));
-                self.active_tray = None;
+            if self.active_tray.as_ref() == Some(&id)
+                && (!self.tray_menu.is_idle() || self.pending_tray.is_some())
+            {
+                self.dismiss_tray(cx);
                 return;
             }
-            self.state.update(cx, |s, cx| {
-                s.tray_request(tray::Command::OpenMenu { id: id.clone() }, cx)
-            });
-            let state = self.state.clone();
-            let palette = self.palette(cx);
-            let key = tray_key(&id);
-            let opts = anchored_left_options(window, self.geometry.left(&key, window), 300., 400.);
+            self.dismiss_tray(cx);
+            // Wait for the real opened menu generation, then measure its
+            // actual width before clamping the native popup's anchor.
+            let previous = self.state.read(cx).tray.menu.as_ref().map(|m| m.generation);
             self.active_tray = Some(id.clone());
-            self.tray_menu.toggle(opts, cx, move |_, cx| {
-                cx.new(|cx| TrayMenuView::new(state, id, palette, cx))
+            self.pending_tray = Some((id.clone(), previous));
+            self.state.update(cx, |s, cx| {
+                s.tray_request(tray::Command::OpenMenu { id }, cx)
             });
+            cx.notify();
         } else {
+            self.dismiss_tray(cx);
             let cmd = if middle {
                 tray::Command::SecondaryActivate { id, x: 0, y: 0 }
             } else if right {
@@ -524,6 +738,79 @@ impl Panel {
             self.state.update(cx, |s, cx| s.tray_request(cmd, cx));
         }
     }
+    #[cfg(feature = "tray")]
+    fn queued_tray_ready(&self, cx: &App) -> bool {
+        let Some((item, previous)) = self.pending_tray.as_ref() else {
+            return false;
+        };
+        let snapshot = &self.state.read(cx).tray;
+        snapshot.menu.as_ref().is_some_and(|menu| {
+            menu.item == *item
+                && Some(menu.generation) != *previous
+                && snapshot.items.iter().any(|entry| {
+                    entry.id == *item
+                        && entry.status != "Passive"
+                        && entry.menu_path.as_deref() == Some(menu.path.as_str())
+                })
+        })
+    }
+    #[cfg(feature = "tray")]
+    fn open_queued_tray_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tray_menu.is_idle() || !self.queued_tray_ready(cx) {
+            return;
+        }
+        let Some((id, _)) = self.pending_tray.take() else {
+            return;
+        };
+        let key = tray_key(&id);
+        let Some(bounds) = self.geometry.bounds_for_popup(&key) else {
+            self.dismiss_tray(cx);
+            return;
+        };
+        let state = self.state.clone();
+        let palette = self.palette(cx);
+        let (width, height) = tray_menu::popup_size(state.read(cx).tray.menu.as_ref(), window, cx);
+        let options = anchored_left_options(
+            window,
+            bounds.origin.x + px(bar::PLATE_INSET),
+            width,
+            height,
+        );
+        self.tray_menu.toggle(options, cx, move |window, cx| {
+            cx.new(|cx| TrayMenuView::new(state, id, palette, window, cx))
+        });
+    }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn keyboard_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.native_active {
+            return;
+        }
+        let opened = !self.keyboard_menu.is_idle();
+        self.dismiss_all(cx);
+        if opened {
+            return;
+        }
+        let Some(session) = self.native_session.as_ref() else {
+            return;
+        };
+        let weak = Rc::downgrade(session);
+        let count = match &self.state.read(cx).snapshot.keyboard {
+            Availability::Ready(keyboard) if keyboard.layouts.len() > 1 => keyboard.layouts.len(),
+            _ => return,
+        };
+        let options = anchored_left_options(
+            window,
+            self.geometry.left("keyboard", window),
+            keyboard_menu::WIDTH,
+            keyboard_menu::height(count),
+        );
+        let state = self.state.clone();
+        let palette = self.palette(cx);
+        self.keyboard_menu.toggle(options, cx, move |_, cx| {
+            cx.new(|cx| KeyboardMenuView::new(state, weak, palette, cx))
+        });
+    }
+
     #[cfg(feature = "desktop")]
     fn status_button(
         &self,
@@ -562,6 +849,218 @@ impl Panel {
             .on_click(cx.listener(move |panel, _, w, cx| panel.controls(page, key, w, cx)))
             .into_any_element()
     }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn close_application_menu(&mut self, cx: &mut Context<Self>) {
+        self.menu_pending = None;
+        if let Some((revision, id)) = self.menu_open.take()
+            && let Some(session) = &self.native_session
+        {
+            session.actions().close(revision, id);
+        }
+        self.application_menu.dismiss(cx);
+    }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn sync_application_menu(&mut self, next: &PanelSnapshot, cx: &mut Context<Self>) {
+        let Some((old_revision, id)) = self.menu_open else {
+            if let Some((revision, _)) = self.menu_pending
+                && next.menu.as_ref().is_none_or(|m| m.revision != revision)
+            {
+                self.menu_pending = None;
+            }
+            return;
+        };
+        let compatible = self
+            .native_state
+            .menu
+            .as_ref()
+            .zip(next.menu.as_ref())
+            .is_some_and(|(old, new)| application_menu::compatible_revision(old, new, id));
+        if !compatible {
+            self.close_application_menu(cx);
+            return;
+        }
+        let Some(menu) = next.menu.clone() else {
+            self.close_application_menu(cx);
+            return;
+        };
+        if let Some(handle) = self
+            .application_menu
+            .visible_handle()
+            .and_then(|h| h.downcast::<ApplicationMenuView>())
+        {
+            let current = handle
+                .update(cx, |view, window, cx| {
+                    view.update_snapshot(Some(menu.clone()), window, cx)
+                })
+                .unwrap_or(false);
+            if !current {
+                self.close_application_menu(cx);
+                return;
+            }
+        } else if old_revision != menu.revision && !self.application_menu.is_idle() {
+            // The role is opening while the application supplied its lazy
+            // children. Cancel the stale role and reopen the same verified
+            // subtree once that role has actually closed.
+            self.application_menu.dismiss(cx);
+            self.menu_open = None;
+            self.menu_pending = Some((menu.revision, id));
+            return;
+        }
+        self.menu_open = Some((menu.revision, id));
+    }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn queue_application_menu(&mut self, revision: u32, id: i32, cx: &mut Context<Self>) {
+        let Some(menu) = self
+            .native_state
+            .menu
+            .as_ref()
+            .filter(|menu| menu.revision == revision && menu.has_menu && !menu.limited)
+        else {
+            return;
+        };
+        if menu.item(id).is_none_or(|item| {
+            item.parent != 0 || !item.enabled() || !item.visible() || !item.submenu()
+        }) {
+            return;
+        }
+        if self.menu_pending == Some((revision, id))
+            || (self.menu_open == Some((revision, id)) && !self.application_menu.is_idle())
+        {
+            return;
+        }
+        self.close_application_menu(cx);
+        self.menu_pending = Some((revision, id));
+        cx.notify();
+    }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn application_click(
+        &mut self,
+        revision: u32,
+        id: i32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) =
+            self.native_state.menu.as_ref().filter(|m| {
+                self.native_active && m.revision == revision && m.has_menu && !m.limited
+            })
+        else {
+            return;
+        };
+        let Some(item) = menu
+            .item(id)
+            .filter(|i| i.parent == 0 && i.visible() && i.enabled() && !i.separator())
+        else {
+            return;
+        };
+        if !item.submenu() {
+            if let Some(session) = self.native_session.as_ref() {
+                session.actions().activate(revision, id, window);
+            }
+            self.close_application_menu(cx);
+        } else if self.menu_open == Some((revision, id)) && !self.application_menu.is_idle() {
+            self.close_application_menu(cx);
+        } else {
+            self.queue_application_menu(revision, id, cx);
+        }
+    }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn open_queued_application_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.native_active || !self.application_menu.is_idle() {
+            return;
+        }
+        let Some((revision, id)) = self.menu_pending.take() else {
+            return;
+        };
+        let Some(menu) = self
+            .native_state
+            .menu
+            .as_ref()
+            .filter(|m| m.revision == revision && m.has_menu && !m.limited)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(item) = menu
+            .item(id)
+            .filter(|i| i.parent == 0 && i.visible() && i.enabled() && i.submenu())
+        else {
+            return;
+        };
+        let key = menu_key(item.id);
+        let Some(bounds) = self.geometry.bounds_for_popup(&key) else {
+            return;
+        };
+        let Some(session) = self.native_session.as_ref() else {
+            return;
+        };
+        let actions = session.actions();
+        if !actions.open(revision, id) {
+            return;
+        }
+        self.calendar.dismiss(cx);
+        self.controls.dismiss(cx);
+        self.control_page = None;
+        self.pending_control = None;
+        self.user_menu.dismiss(cx);
+        #[cfg(feature = "tray")]
+        {
+            self.dismiss_tray(cx);
+            self.notifications.dismiss(cx);
+        }
+        self.keyboard_menu.dismiss(cx);
+        let palette = self.palette(cx);
+        let (width, height) = application_menu::popup_size(&menu, id, window, cx);
+        let opts = anchored_left_options(
+            window,
+            bounds.origin.x + px(bar::PLATE_INSET),
+            width,
+            height,
+        );
+        self.menu_open = Some((revision, id));
+        self.application_menu.toggle(opts, cx, move |window, cx| {
+            cx.new(|cx| ApplicationMenuView::new(actions, menu, id, palette, window, cx))
+        });
+    }
+    #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+    fn app_entry(
+        &self,
+        style: &StripStyle,
+        menu: &MenuSnapshot,
+        id: i32,
+        text: &str,
+        application: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = menu_key(id);
+        let revision = menu.revision;
+        let checked = self.menu_open == Some((revision, id))
+            && self.application_menu.visible_handle().is_some();
+        let row = self
+            .geometry
+            .measure(&key, panel_strip::menu(style, text, application, checked));
+        let Some(item) = menu
+            .item(id)
+            .filter(|i| i.enabled() && i.visible() && !i.separator())
+        else {
+            return row.into_any_element();
+        };
+        let row = row.id(key).cursor_pointer().on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |panel, _, w, cx| panel.application_click(revision, id, w, cx)),
+        );
+        if item.submenu() {
+            row.on_hover(cx.listener(move |panel, hovered, _, cx| {
+                if *hovered && (panel.menu_open.is_some() || panel.menu_pending.is_some()) {
+                    panel.queue_application_menu(revision, id, cx);
+                }
+            }))
+            .into_any_element()
+        } else {
+            row.into_any_element()
+        }
+    }
+
     #[cfg(feature = "tray")]
     fn tray_image(
         &self,
@@ -654,6 +1153,128 @@ impl Panel {
         )
         .map(|_| ThemeIcon::new("application-x-desktop", bar::ICON_SIZE as f64).element(window, cx))
     }
+    #[cfg(feature = "native-protocols")]
+    fn decorate_native(
+        &self,
+        mut root: Div,
+        style: &StripStyle,
+        clock_checked: bool,
+        cx: &App,
+    ) -> Div {
+        let Some(session) = self.native_session.as_ref() else {
+            return root;
+        };
+        let weak = Rc::downgrade(session);
+        if self.native_active
+            && let Some(status) = self.native_state.status.as_ref()
+        {
+            for item in status.items.iter().filter(|i| i.placed() && i.highlighted) {
+                if item.width > 6 && item.height > 8 {
+                    root = root.child(
+                        div()
+                            .absolute()
+                            .left(px(item.x as f32 + 3.))
+                            .top(px(item.y as f32 + 4.))
+                            .w(px(item.width as f32 - 6.))
+                            .h(px(item.height as f32 - 8.))
+                            .rounded(px(style.small_radius))
+                            .bg(gpui::rgba(style.appearance.checked_plate())),
+                    );
+                }
+            }
+        }
+        let mut selected = clock_checked.then(|| "clock".to_owned());
+        #[cfg(feature = "desktop")]
+        {
+            if self.user_menu.visible_handle().is_some() {
+                selected = Some("user".into());
+            }
+            if let Some(page) = self
+                .control_page
+                .filter(|_| self.controls.visible_handle().is_some())
+            {
+                selected = Some(
+                    match page {
+                        ControlPage::Sound => "volume",
+                        ControlPage::Bluetooth => "bluetooth",
+                        ControlPage::Network | ControlPage::Ethernet => "network",
+                        ControlPage::Battery => "battery",
+                        _ => "control",
+                    }
+                    .into(),
+                );
+            }
+            if self.keyboard_menu.visible_handle().is_some() {
+                selected = Some("keyboard".to_owned());
+            }
+            if let Some((_, id)) = self
+                .menu_open
+                .filter(|_| self.application_menu.visible_handle().is_some())
+            {
+                selected = Some(menu_key(id));
+            }
+        }
+        #[cfg(feature = "tray")]
+        if let Some(id) = self
+            .active_tray
+            .as_ref()
+            .filter(|_| self.tray_menu.visible_handle().is_some())
+        {
+            selected = Some(tray_key(id));
+        }
+        #[cfg(feature = "desktop")]
+        let battery_labeled = self.state.read(cx).snapshot.bar.battery_percentage;
+        #[cfg(not(feature = "desktop"))]
+        let battery_labeled = {
+            let _ = cx;
+            false
+        };
+        let geometry = self.geometry.clone();
+        let style = style.clone();
+        let active = self.native_active;
+        root.overflow_hidden().child(
+            canvas(
+                move |_, _, cx| {
+                    let Some(session) = weak.upgrade() else {
+                        return;
+                    };
+                    session.set_status_area(if active {
+                        geometry
+                            .bounds_for_popup("native-status")
+                            .and_then(native_area)
+                    } else {
+                        None
+                    });
+                    let blur =
+                        if !active || !style.appearance.blur_allowed || style.appearance.opaque() {
+                            NativeLayerBlur::Disabled
+                        } else if matches!(style.appearance.fill, bar::Fill::Gradient(_)) {
+                            selected
+                                .as_ref()
+                                .and_then(|key| {
+                                    geometry
+                                        .bounds_for_popup(key)
+                                        .map(|b| selected_blur(b, key, &style, battery_labeled))
+                                })
+                                .unwrap_or(NativeLayerBlur::Disabled)
+                        } else {
+                            NativeLayerBlur::Default
+                        };
+                    let weak = Rc::downgrade(&session);
+                    cx.defer(move |_| {
+                        if let Some(session) = weak.upgrade() {
+                            session.set_layer_blur(blur);
+                        }
+                    });
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .left(px(0.))
+            .top(px(0.))
+            .size_full(),
+        )
+    }
 }
 #[cfg(feature = "tray")]
 fn tray_key(id: &tray::ItemId) -> String {
@@ -682,6 +1303,67 @@ fn monochrome(pixels: &[u8]) -> bool {
     })
 }
 
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+fn menu_key(id: i32) -> String {
+    format!("application:{id}")
+}
+
+#[cfg(feature = "native-protocols")]
+fn native_area(bounds: Bounds<Pixels>) -> Option<StatusArea> {
+    let x = f32::from(bounds.origin.x).ceil() as i32;
+    let y = f32::from(bounds.origin.y).ceil() as i32;
+    let width = f32::from(bounds.origin.x + bounds.size.width).floor() as i32 - x;
+    let height = f32::from(bounds.origin.y + bounds.size.height).floor() as i32 - y;
+    (x >= 0 && y >= 0 && width > 0 && height > 0).then_some(StatusArea {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+#[cfg(feature = "native-protocols")]
+fn selected_blur(
+    bounds: Bounds<Pixels>,
+    key: &str,
+    style: &StripStyle,
+    battery_labeled: bool,
+) -> NativeLayerBlur {
+    let dim = f32::from(bounds.size.width);
+    let (mut left, mut right, glyph) = if key == "user" {
+        (9., 3., Some(bar::ICON_SIZE))
+    } else if key == "clock" {
+        (3., 9., None)
+    } else if key == "battery" {
+        (3., 3., (!battery_labeled).then_some(bar::BATTERY_WIDTH))
+    } else if key.starts_with("tray:")
+        || ["volume", "bluetooth", "network", "control"].contains(&key)
+    {
+        (3., 3., Some(bar::ICON_SIZE))
+    } else {
+        (3., 3., None)
+    };
+    if let Some(glyph) = glyph {
+        let delta = bar::plate_inset_delta(dim - left - right, glyph, style.scale_factor);
+        left += delta;
+        right += delta;
+    }
+    let x = (f32::from(bounds.origin.x) + left).ceil() as i32;
+    let y = (f32::from(bounds.origin.y) + bar::PLATE_Y).ceil() as i32;
+    let width = (dim - left - right).floor() as i32;
+    let height = (f32::from(bounds.size.height) - 2. * bar::PLATE_Y).floor() as i32;
+    if width > 0 && height > 0 {
+        NativeLayerBlur::Region {
+            x,
+            y,
+            width,
+            height,
+            radius: style.small_radius.round().max(0.) as i32,
+        }
+    } else {
+        NativeLayerBlur::Disabled
+    }
+}
+
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "desktop")]
@@ -698,6 +1380,31 @@ impl Render for Panel {
                     });
                 }
             });
+        }
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        if self.application_menu.is_idle() && self.menu_pending.is_none() {
+            self.menu_open = None;
+        }
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        if self.menu_pending.is_some() && self.application_menu.is_idle() {
+            let weak = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = weak.update(cx, |panel, cx| {
+                    panel.open_queued_application_menu(window, cx)
+                });
+            });
+        }
+        #[cfg(feature = "tray")]
+        {
+            if self.tray_menu.is_idle() && self.pending_tray.is_none() {
+                self.active_tray = None;
+            }
+            if self.tray_menu.is_idle() && self.queued_tray_ready(cx) {
+                let weak = cx.weak_entity();
+                window.on_next_frame(move |window, cx| {
+                    let _ = weak.update(cx, |panel, cx| panel.open_queued_tray_menu(window, cx));
+                });
+            }
         }
         let style = self.style(window, cx);
         self.geometry.clear();
@@ -730,12 +1437,57 @@ impl Render for Panel {
             );
         }
         #[cfg(not(feature = "desktop"))]
+        let _ = &mut leading;
+        #[cfg(all(feature = "native-protocols", feature = "desktop"))]
+        if self.native_active
+            && let Some(menu) = self.native_state.menu.as_ref()
         {
-            leading.push(panel_strip::avatar(&style, 0xc9714a, None, false).into_any_element());
+            let app = menu.children(0).find(|i| i.role == 1);
+            if !menu.title.is_empty() {
+                if let Some(item) = app {
+                    leading.push(self.app_entry(&style, menu, item.id, &menu.title, true, cx));
+                } else {
+                    leading.push(
+                        panel_strip::menu(&style, &menu.title, true, false).into_any_element(),
+                    );
+                }
+            }
+            if menu.has_menu && !menu.limited {
+                for item in menu.children(0).filter(|i| i.role != 1 && !i.separator()) {
+                    leading.push(self.app_entry(
+                        &style,
+                        menu,
+                        item.id,
+                        &application_menu::plain_label(&item.label),
+                        false,
+                        cx,
+                    ));
+                }
+            }
         }
-        // A live authorized menu/status provider will extend these slots in
-        // the native bridge. No guessed focus, no "Global menu unavailable"
-        // or unavailable-service strings in the panel itself.
+        #[cfg(feature = "native-protocols")]
+        if self.native_active
+            && let Some(status) = self.native_state.status.as_ref()
+        {
+            let desired = status.items.iter().fold(0i32, |sum, item| {
+                sum.saturating_add(item.desired_width.max(0))
+            });
+            if desired > 0 {
+                trailing.push(
+                    self.geometry
+                        .measure(
+                            "native-status",
+                            div()
+                                .relative()
+                                .h_full()
+                                .w(px(desired as f32))
+                                .min_w(px(0.))
+                                .flex_shrink_1(),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
         #[cfg(feature = "tray")]
         {
             let mut items = self.state.read(cx).tray.items.clone();
@@ -863,6 +1615,29 @@ impl Render for Panel {
                     cx,
                 ));
             }
+            #[cfg(feature = "native-protocols")]
+            if self.native_active
+                && let Availability::Ready(k) = &snapshot.keyboard
+                && k.layouts.len() > 1
+            {
+                trailing.push(
+                    self.geometry
+                        .measure(
+                            "keyboard",
+                            panel_strip::keyboard(
+                                &style,
+                                &k.current.to_uppercase(),
+                                self.keyboard_menu.visible_handle().is_some(),
+                            ),
+                        )
+                        .id("keyboard")
+                        .cursor_pointer()
+                        .on_click(
+                            cx.listener(|panel, _, window, cx| panel.keyboard_popup(window, cx)),
+                        )
+                        .into_any_element(),
+                );
+            }
             trailing.push(self.status_button(
                 &style,
                 "control",
@@ -872,11 +1647,19 @@ impl Render for Panel {
                 cx,
             ));
         }
+        #[cfg(all(feature = "native-protocols", feature = "tray"))]
+        let clock_checked = if self.native_active {
+            self.notifications.is_open()
+        } else {
+            self.calendar.is_open()
+        };
+        #[cfg(not(all(feature = "native-protocols", feature = "tray")))]
+        let clock_checked = self.calendar.is_open();
         trailing.push(
             self.geometry
                 .measure(
                     "clock",
-                    panel_strip::clock(&style, &self.clock_label, self.calendar.is_open()),
+                    panel_strip::clock(&style, &self.clock_label, clock_checked),
                 )
                 .id("clock")
                 .cursor_pointer()
@@ -884,16 +1667,24 @@ impl Render for Panel {
                 .into_any_element(),
         );
         let _ = self.native;
-        panel_strip::strip(&style, leading, trailing)
-            .id("panel-row")
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|panel, _, w, cx| {
-                    if !panel.geometry.hit(w.mouse_position()) {
-                        panel.dismiss_all(cx);
-                    }
-                }),
-            )
+        #[cfg(feature = "native-protocols")]
+        if self.native_ever_authorized && !self.native_active {
+            // Secure/revoked snapshot never leaves private menu, account,
+            // tray, notification or clock data painted in the external layer.
+            leading.clear();
+            trailing.clear();
+        }
+        let root = panel_strip::strip(&style, leading, trailing);
+        #[cfg(feature = "native-protocols")]
+        let root = self.decorate_native(root, &style, clock_checked, cx);
+        root.id("panel-row").on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|panel, _, w, cx| {
+                if !panel.geometry.hit(w.mouse_position()) {
+                    panel.dismiss_all(cx);
+                }
+            }),
+        )
     }
 }
 #[cfg(test)]

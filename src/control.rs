@@ -12,9 +12,10 @@ use gpui::{
 use lawn_panel::tray;
 use lawn_panel::{
     Palette,
-    services::{Availability, Command, Services, Snapshot},
+    services::{AppearanceState, Availability, Command, Services, Snapshot},
     settings::{self, Page},
 };
+use lawn_toolkit::ui::{glass_material::GlassMaterial, popup_glass::popup_glass};
 #[cfg(feature = "tray")]
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -175,6 +176,9 @@ const PANEL_RADIUS: f32 = 16.;
 const TILE_RADIUS: f32 = 12.;
 const TILE_HEIGHT: f32 = 56.;
 const OVERVIEW_GAP: f32 = 10.;
+const OVERVIEW_INNER_WIDTH: f32 = OVERVIEW_WIDTH - 2. * OVERVIEW_GAP;
+const OVERVIEW_COLUMN_WIDTH: f32 = (OVERVIEW_INNER_WIDTH - OVERVIEW_GAP) / 2.;
+const CHEVRON_SIZE: f32 = 12.;
 const DETAIL_PADDING: f32 = 16.;
 const CONTENT_PADDING: f32 = 12.;
 const HEADER_HEIGHT: f32 = 28.;
@@ -205,8 +209,9 @@ impl ControlPage {
     pub fn recommended_height(self, state: &Snapshot) -> f32 {
         let detail = match self {
             Self::Overview => {
-                let rows = connection_cards(state).div_ceil(2);
-                let mut heights = vec![TILE_HEIGHT; rows];
+                let connectivity_rows = connection_cards(state).div_ceil(2);
+                let toggle_rows = usize::from(ready_appearance(state).is_some());
+                let mut heights = vec![TILE_HEIGHT; connectivity_rows + toggle_rows];
                 if let Availability::Ready(b) = &state.brightness
                     && !b.displays.is_empty()
                 {
@@ -221,10 +226,12 @@ impl ControlPage {
                 }
                 let content = heights.iter().sum::<f32>()
                     + heights.len().saturating_sub(1) as f32 * OVERVIEW_GAP;
+                // Keep room for the honest unavailable message; an actual
+                // single 56px card needs just its two source 10px margins.
                 return (2. * OVERVIEW_GAP
                     + content
                     + if state.error.is_some() { 24. } else { 0. })
-                .clamp(86., 560.);
+                .clamp(if heights.is_empty() { 86. } else { 76. }, 560.);
             }
             Self::Network => match &state.network {
                 Availability::Ready(n) if n.wifi == Some(true) => {
@@ -296,6 +303,50 @@ fn connection_cards(state: &Snapshot) -> usize {
     usize::from(wifi) + usize::from(ethernet) + usize::from(bluetooth)
 }
 
+fn ready_appearance(state: &Snapshot) -> Option<&AppearanceState> {
+    match &state.appearance {
+        Availability::Ready(a) if a.owner.starts_with(':') => Some(a),
+        _ => None,
+    }
+}
+
+fn connectivity_width(count: usize) -> f32 {
+    if count == 1 {
+        OVERVIEW_INNER_WIDTH
+    } else {
+        OVERVIEW_COLUMN_WIDTH
+    }
+}
+
+// Only the actual, generation-bound popup surface owner may attest to applied
+// material. The stock GPUI popup has no such native effect hook. Do not make the
+// window transparent based merely on a preference or protocol advertisement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PopupMaterial {
+    fallback: u32,
+    requested: Option<GlassMaterial>,
+}
+impl PopupMaterial {
+    fn for_state(palette: Palette, state: &Snapshot) -> Self {
+        let dark = palette == Palette::Dark;
+        Self {
+            // panel_style.cpp: statusSurfaceColor, unchanged opaque fallback.
+            fallback: if dark { 0x242529ff } else { 0xfafafcff },
+            requested: ready_appearance(state)
+                .filter(|a| !a.reduce_transparency)
+                .map(|_| popup_glass(dark)),
+        }
+    }
+
+    fn surface(self, same_surface_applied: Option<GlassMaterial>) -> u32 {
+        if self.requested.is_some() && self.requested == same_surface_applied {
+            0x00000000
+        } else {
+            self.fallback
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct PopupStyle {
     palette: Palette,
@@ -306,29 +357,44 @@ struct PopupStyle {
     tile: u32,
     inactive_badge: u32,
     hover: u32,
+    font_size: f32,
+    small_font_size: f32,
+    card_padding: f32,
+    card_gap: f32,
+    small_spacing: f32,
 }
 impl PopupStyle {
-    fn new(palette: Palette, cx: &App) -> Self {
+    fn new(palette: Palette, state: &Snapshot, cx: &App) -> Self {
         // panel_style.cpp: statusSurfaceColor, tileColor and row badge colors.
         // Without a compositor glass API the source tint composition is
         // represented by these opaque surface tones, not a fake blur.
         let colors = palette.colors();
         let dark = palette == Palette::Dark;
+        let theme = lawn_toolkit::ui::theme::Theme::current(cx);
         Self {
             palette,
-            surface: if dark { 0x242529 } else { 0xfafafc },
+            surface: PopupMaterial::for_state(palette, state).surface(None),
             ink: colors.foreground,
             secondary: if dark { 0x999999 } else { colors.secondary },
-            accent: lawn_toolkit::ui::theme::Theme::current(cx).highlight.argb() & 0xffffff,
+            accent: theme.highlight.argb() & 0xffffff,
             tile: if dark { 0xffffff1f } else { 0xffffff8c },
-            inactive_badge: if dark { 0xffffff29 } else { 0x0000001f },
-            hover: if dark { 0xffffff26 } else { 0x0000001a },
+            inactive_badge: if dark { 0xffffff26 } else { 0x0000001a },
+            hover: if dark { 0xffffff14 } else { 0x00000014 },
+            font_size: theme.font_size() as f32,
+            small_font_size: theme.small_font_size() as f32,
+            card_padding: theme.large_spacing as f32,
+            card_gap: (theme.small_spacing * 1.5) as f32,
+            small_spacing: theme.small_spacing as f32,
         }
     }
     fn badge(self, symbol: Symbol, active: bool) -> Div {
         let glyph = control_glyph(
             symbol,
-            rgb(if active { 0xffffff } else { self.ink }),
+            rgb(if active || self.palette == Palette::Dark {
+                0xffffff
+            } else {
+                0x383838
+            }),
             GLYPH_SIZE,
             GLYPH_SIZE,
         );
@@ -345,6 +411,56 @@ impl PopupStyle {
             .items_center()
             .justify_center()
             .child(glyph)
+    }
+
+    fn card(self, width: f32) -> Div {
+        div()
+            .w(px(width))
+            .flex_shrink_0()
+            .h(px(TILE_HEIGHT))
+            .px(px(self.card_padding))
+            .rounded(px(TILE_RADIUS))
+            .bg(rgba(self.tile))
+            .flex()
+            .items_center()
+            .gap(px(self.card_gap))
+    }
+
+    fn card_label(self, title: String, status: String) -> Div {
+        div()
+            .flex_1()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .child(div().text_size(px(self.font_size)).truncate().child(title))
+            .child(
+                div()
+                    .text_size(px(self.small_font_size))
+                    .text_color(rgb(self.secondary))
+                    .truncate()
+                    .child(status),
+            )
+    }
+
+    // Use the same built-in 12px chevron as Cutefish DetailChevron. Keep its
+    // layout slot reserved, but display it only on hover, not as permanent text.
+    fn chevron(self, group: String) -> Div {
+        let glyph = lawn_toolkit::ui::icon::with_glyph_data(
+            "chevron-right-small",
+            f64::from(CHEVRON_SIZE),
+            |bytes| {
+                gpui::svg()
+                    .size_full()
+                    .data(bytes)
+                    .text_color(rgb(self.secondary))
+            },
+        );
+        div()
+            .size(px(CHEVRON_SIZE))
+            .flex_shrink_0()
+            .opacity(0.)
+            .group_hover(group, |s| s.opacity(1.))
+            .children(glyph)
     }
 }
 
@@ -763,6 +879,7 @@ impl QuickSettings {
     fn module_card(
         &self,
         page: ControlPage,
+        width: f32,
         title: &str,
         status: String,
         symbol: Symbol,
@@ -787,49 +904,48 @@ impl QuickSettings {
                 .on_click(cx.listener(move |s, _, w, cx| s.go(page, w, cx)))
                 .into_any_element()
         };
-        div()
-            .flex_1()
-            .h(px(TILE_HEIGHT))
-            .px(px(12.))
-            .rounded(px(TILE_RADIUS))
-            .bg(rgba(style.tile))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(badge)
-            .child(
-                div()
-                    .id(format!("details:{page:?}"))
-                    .flex_1()
-                    .overflow_hidden()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex_1()
-                            .overflow_hidden()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_size(px(12.)).truncate().child(title.to_owned()))
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(rgb(style.secondary))
-                                    .truncate()
-                                    .child(status),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(rgb(style.secondary))
-                            .child("›"),
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| s.go(page, w, cx))),
-            )
+        let group = format!("control-card:{page:?}");
+        style.card(width).group(group.clone()).child(badge).child(
+            div()
+                .id(format!("details:{page:?}"))
+                .flex_1()
+                .overflow_hidden()
+                .cursor_pointer()
+                .flex()
+                .items_center()
+                .gap(px(style.small_spacing))
+                .child(style.card_label(title.to_owned(), status))
+                .child(style.chevron(group))
+                .on_click(cx.listener(move |s, _, w, cx| s.go(page, w, cx))),
+        )
     }
+
+    fn dark_mode_card(
+        &self,
+        appearance: &AppearanceState,
+        style: PopupStyle,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cmd = Command::DarkMode {
+            owner: appearance.owner.clone(),
+            dark: !appearance.dark,
+        };
+        // A source circle/card with no detail action is one hit target,
+        // not a disc plus a second button. The service reports the new state;
+        // never optimistically change the check mark or local appearance.
+        style
+            .card(OVERVIEW_COLUMN_WIDTH)
+            .id("toggle:dark-mode")
+            .cursor_pointer()
+            .child(style.badge(Symbol::DarkMode, appearance.dark))
+            .child(style.card_label(
+                "Dark Mode".into(),
+                if appearance.dark { "On" } else { "Off" }.into(),
+            ))
+            .on_click(cx.listener(move |s, _, _, cx| s.request(cmd.clone(), cx)))
+            .into_any_element()
+    }
+
     fn slider_card(
         &self,
         page: ControlPage,
@@ -867,6 +983,9 @@ impl QuickSettings {
     }
     fn overview(&self, state: &Snapshot, style: PopupStyle, cx: &mut Context<Self>) -> Div {
         let (wifi, ethernet, bluetooth) = connections(state);
+        let count = connection_cards(state);
+        let width = connectivity_width(count);
+        let appearance = ready_appearance(state);
         let mut cards = vec![];
         if let Availability::Ready(n) = &state.network {
             if wifi {
@@ -895,6 +1014,7 @@ impl QuickSettings {
                 };
                 cards.push(self.module_card(
                     ControlPage::Network,
+                    width,
                     "Wi-Fi",
                     status,
                     Symbol::Network(network),
@@ -908,6 +1028,7 @@ impl QuickSettings {
                 cards.push(
                     self.module_card(
                         ControlPage::Ethernet,
+                        width,
                         "Ethernet",
                         if n.wired {
                             "Connected"
@@ -927,6 +1048,7 @@ impl QuickSettings {
         if bluetooth && let Availability::Ready(b) = &state.bluetooth {
             cards.push(self.module_card(
                 ControlPage::Bluetooth,
+                width,
                 "Bluetooth",
                 if b.enabled { "On" } else { "Off" }.into(),
                 Symbol::Bluetooth { enabled: b.enabled },
@@ -939,6 +1061,10 @@ impl QuickSettings {
             ));
         }
         let mut content = div().flex().flex_col().gap(px(OVERVIEW_GAP));
+        // Original two connections occupy the left column opposite a real
+        // media tile. No media owner exists in the pinned Framework: collapse
+        // that absent column into a row of two real 150x56 cards instead of
+        // rendering fake "Not playing" controls. One connection spans 310px.
         let mut cards = cards.into_iter();
         while let Some(first) = cards.next() {
             let mut row = div().flex().gap(px(OVERVIEW_GAP)).child(first);
@@ -946,6 +1072,11 @@ impl QuickSettings {
                 row = row.child(second);
             }
             content = content.child(row);
+        }
+        // The original circle grid's real available control retains its
+        // 150x56 slot. No DND/privacy controls until their owners exist.
+        if let Some(appearance) = appearance {
+            content = content.child(self.dark_mode_card(appearance, style, cx));
         }
         if let Availability::Ready(b) = &state.brightness
             && !b.displays.is_empty()
@@ -975,6 +1106,7 @@ impl QuickSettings {
                 // implicitly: the detail contains one real slider per output.
                 content = content.child(self.module_card(
                     ControlPage::Brightness,
+                    OVERVIEW_INNER_WIDTH,
                     "Display",
                     format!("{} displays", b.displays.len()),
                     Symbol::Brightness,
@@ -1017,6 +1149,7 @@ impl QuickSettings {
         if !wifi
             && !ethernet
             && !bluetooth
+            && appearance.is_none()
             && !matches!(&state.brightness,Availability::Ready(b) if !b.displays.is_empty())
             && !matches!(&state.audio, Availability::Ready(_))
         {
@@ -1474,7 +1607,7 @@ impl Render for QuickSettings {
             self.drag.take();
             window.release_pointer();
         }
-        let style = PopupStyle::new(self.palette, cx);
+        let style = PopupStyle::new(self.palette, &state, cx);
         let overview = self.page == ControlPage::Overview;
         let content = if overview {
             self.overview(&state, style, cx)
@@ -1488,7 +1621,7 @@ impl Render for QuickSettings {
             .size_full()
             .rounded(px(PANEL_RADIUS))
             .overflow_hidden()
-            .bg(rgb(style.surface))
+            .bg(rgba(style.surface))
             .text_color(rgb(style.ink))
             .flex()
             .flex_col()
@@ -1520,142 +1653,6 @@ impl Render for QuickSettings {
     }
 }
 
-#[cfg(feature = "tray")]
-pub struct TrayMenuView {
-    state: Entity<LiveState>,
-    item: tray::ItemId,
-    palette: Palette,
-    _observe: Subscription,
-    _release: Subscription,
-}
-#[cfg(feature = "tray")]
-impl TrayMenuView {
-    pub fn new(
-        state: Entity<LiveState>,
-        item: tray::ItemId,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let observe = cx.observe(&state, |_, _, cx| cx.notify());
-        let release = cx.on_release(|view, cx| {
-            view.state.update(cx, |s, cx| {
-                if s.tray.menu.as_ref().is_some_and(|m| m.item == view.item) {
-                    s.tray_request(tray::Command::CloseMenu, cx);
-                }
-            });
-        });
-        Self {
-            state,
-            item,
-            palette,
-            _observe: observe,
-            _release: release,
-        }
-    }
-    pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
-        if self.palette != palette {
-            self.palette = palette;
-            cx.notify();
-        }
-    }
-}
-#[cfg(feature = "tray")]
-impl Render for TrayMenuView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = self.palette.colors();
-        let state = self.state.read(cx);
-        let menu = state
-            .tray
-            .menu
-            .as_ref()
-            .filter(|m| m.item == self.item)
-            .cloned();
-        let error = state.tray.error.clone();
-        let exists = state.tray.items.iter().any(|i| i.id == self.item);
-        let mut list = div()
-            .id("tray-menu-list")
-            .flex_1()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(3.));
-        fn flatten(
-            entries: &[tray::MenuEntry],
-            depth: usize,
-            out: &mut Vec<(tray::MenuEntry, usize)>,
-        ) {
-            for e in entries.iter().filter(|e| e.visible) {
-                out.push((e.clone(), depth));
-                flatten(&e.children, depth + 1, out);
-            }
-        }
-        if let Some(menu) = menu {
-            let mut flat = vec![];
-            flatten(&menu.entries, 0, &mut flat);
-            for (e, depth) in flat {
-                if e.separator {
-                    list = list.child(div().h(px(1.)).bg(rgb(colors.secondary)));
-                    continue;
-                }
-                let prefix = if e.toggle_state == Some(1) {
-                    "✓ "
-                } else {
-                    ""
-                };
-                let mut row = div()
-                    .id(format!("menu-item:{}", e.id))
-                    .pl(px((depth.min(12) * 12 + 6) as f32))
-                    .py(px(4.))
-                    .child(format!("{prefix}{}", e.label));
-                if e.enabled && e.children.is_empty() {
-                    let (id, item_id) = (self.item.clone(), e.id);
-                    row = row
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(colors.hover)))
-                        .on_click(cx.listener(move |s, _, window, cx| {
-                            s.state.update(cx, |state, cx| {
-                                state.tray_request(
-                                    tray::Command::MenuEvent {
-                                        id: id.clone(),
-                                        item_id,
-                                    },
-                                    cx,
-                                )
-                            });
-                            window.remove_window();
-                        }))
-                } else {
-                    row = row.text_color(rgb(colors.secondary));
-                }
-                list = list.child(row);
-            }
-        } else {
-            list = list.child(if !exists {
-                "Status item disconnected".into()
-            } else {
-                error.clone().unwrap_or_else(|| "Loading menu…".into())
-            });
-        }
-        div()
-            .size_full()
-            .p(px(8.))
-            .bg(rgb(colors.background))
-            .text_color(rgb(colors.foreground))
-            .flex()
-            .flex_col()
-            .child(
-                div().flex().justify_between().child("Status menu").child(
-                    div()
-                        .id("close-tray-menu")
-                        .cursor_pointer()
-                        .child("Close")
-                        .on_click(cx.listener(|_, _, w, _| w.remove_window())),
-                ),
-            )
-            .child(list)
-    }
-}
-
 #[cfg(test)]
 mod visual_model_tests {
     use super::*;
@@ -1672,6 +1669,67 @@ mod visual_model_tests {
         assert_eq!(level_percent(-20., 100., 22., 1), Some(1));
         assert_eq!(level_percent(5., 22., 22., 0), None);
     }
+    #[test]
+    fn source_card_columns_and_authoritative_appearance_only() {
+        assert_eq!(OVERVIEW_INNER_WIDTH, 310.);
+        assert_eq!(connectivity_width(1), 310.);
+        assert_eq!(connectivity_width(2), 150.);
+        let mut state = Snapshot::default();
+        assert_eq!(ControlPage::Overview.recommended_height(&state), 86.);
+        assert!(ready_appearance(&state).is_none());
+        state.appearance = Availability::Ready(AppearanceState {
+            owner: ":1.17".into(),
+            dark: false,
+            reduce_transparency: false,
+            icon_theme: String::new(),
+            font_family: String::new(),
+        });
+        assert!(ready_appearance(&state).is_some());
+        assert_eq!(ControlPage::Overview.recommended_height(&state), 76.);
+        state.bluetooth = Availability::Ready(lawn_panel::services::Bluetooth {
+            enabled: true,
+            connected: vec![],
+            paired: vec![],
+            error: String::new(),
+        });
+        assert_eq!(connection_cards(&state), 1);
+        assert_eq!(ControlPage::Overview.recommended_height(&state), 142.);
+        if let Availability::Ready(a) = &mut state.appearance {
+            a.owner.clear();
+        }
+        assert!(ready_appearance(&state).is_none());
+        assert_eq!(ControlPage::Overview.recommended_height(&state), 76.);
+    }
+
+    #[test]
+    fn source_glass_needs_real_appearance_and_applied_exact_material() {
+        let mut state = Snapshot::default();
+        let unknown = PopupMaterial::for_state(Palette::Dark, &state);
+        assert_eq!(unknown.requested, None);
+        assert_eq!(unknown.surface(Some(popup_glass(true))), 0x242529ff);
+        state.appearance = Availability::Ready(AppearanceState {
+            owner: ":1.17".into(),
+            dark: false,
+            reduce_transparency: false,
+            icon_theme: String::new(),
+            font_family: String::new(),
+        });
+        let light = PopupMaterial::for_state(Palette::Light, &state);
+        assert_eq!(light.requested, Some(popup_glass(false)));
+        assert_eq!(light.surface(None), 0xfafafcff);
+        assert_eq!(light.surface(Some(popup_glass(true))), 0xfafafcff);
+        assert_eq!(light.surface(light.requested), 0x00000000);
+        let dark = PopupMaterial::for_state(Palette::Dark, &state);
+        assert_eq!(dark.requested, Some(popup_glass(true)));
+        assert_eq!(dark.surface(None), 0x242529ff);
+        if let Availability::Ready(a) = &mut state.appearance {
+            a.reduce_transparency = true;
+        }
+        let reduced = PopupMaterial::for_state(Palette::Dark, &state);
+        assert_eq!(reduced.requested, None);
+        assert_eq!(reduced.surface(dark.requested), 0x242529ff);
+    }
+
     #[test]
     fn brightness_drag_revalidates_exact_display_owner() {
         use lawn_panel::services::{Brightness, DisplayBrightness};

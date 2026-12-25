@@ -160,6 +160,16 @@ pub fn menu(style: &StripStyle, text: &str, application: bool, checked: bool) ->
             .child(text.to_owned()),
     )
 }
+/// The source StatusIcon has a zero-width icon yet keeps its six-pixel
+/// row-layout gap before the uppercase keyboard label.
+pub fn keyboard(style: &StripStyle, text: &str, checked: bool) -> Div {
+    entry(
+        style,
+        EntryKind::Status,
+        checked,
+        div().pl(px(bar::CONTENT_GAP)).child(text.to_owned()),
+    )
+}
 pub fn clock(style: &StripStyle, text: &str, checked: bool) -> Div {
     let features = FontFeatures::new([(FontFeatureTag::expect_valid(*b"tnum"), 1)]);
     entry(

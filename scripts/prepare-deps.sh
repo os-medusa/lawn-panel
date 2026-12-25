@@ -33,3 +33,5 @@ if p.read_text() not in (original,prepared):
     raise SystemExit("Refusing unrelated Framework Cargo.toml edits")
 p.write_text(prepared)
 PY
+
+bash scripts/prepare-gpui-native.sh

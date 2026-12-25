@@ -64,13 +64,28 @@ pub struct MenuEntry {
     pub visible: bool,
     pub separator: bool,
     pub toggle_state: Option<i32>,
+    pub toggle_type: String,
+    pub icon_name: String,
+    pub has_submenu: bool,
     pub children: Vec<MenuEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Menu {
     pub item: ItemId,
+    pub path: String,
+    pub revision: u32,
+    /// Local open/update generation, not supplied by an untrusted producer.
+    pub generation: u64,
     pub entries: Vec<MenuEntry>,
+}
+impl Menu {
+    fn same_wire_content(&self, other: &Self) -> bool {
+        self.item == other.item
+            && self.path == other.path
+            && self.revision == other.revision
+            && self.entries == other.entries
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,11 +114,39 @@ impl Snapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    Activate { id: ItemId, x: i32, y: i32 },
-    SecondaryActivate { id: ItemId, x: i32, y: i32 },
-    ContextMenu { id: ItemId, x: i32, y: i32 },
-    OpenMenu { id: ItemId },
-    MenuEvent { id: ItemId, item_id: i32 },
+    Activate {
+        id: ItemId,
+        x: i32,
+        y: i32,
+    },
+    SecondaryActivate {
+        id: ItemId,
+        x: i32,
+        y: i32,
+    },
+    ContextMenu {
+        id: ItemId,
+        x: i32,
+        y: i32,
+    },
+    OpenMenu {
+        id: ItemId,
+    },
+    OpenSubmenu {
+        id: ItemId,
+        item_id: i32,
+        generation: u64,
+    },
+    MenuEvent {
+        id: ItemId,
+        item_id: i32,
+        generation: u64,
+    },
+    /// Release only the exact menu generation displayed by a retiring popup.
+    CloseMenuGeneration {
+        generation: u64,
+    },
+    /// Explicit current owner dismissal.
     CloseMenu,
     Stop,
 }
@@ -462,6 +505,9 @@ fn entry_from_layout(
         visible: boolean(p.get("visible"), true),
         separator: text(p.get("type")) == "separator",
         toggle_state: p.get("toggle-state").and_then(|v| i32::try_from(v).ok()),
+        toggle_type: text(p.get("toggle-type")),
+        icon_name: text(p.get("icon-name")),
+        has_submenu: !parsed.is_empty() || text(p.get("children-display")) == "submenu",
         children: parsed,
     })
 }
@@ -486,6 +532,8 @@ async fn read_menu(conn: &Connection, item: &Item, about_to_show: bool) -> Resul
         "visible",
         "type",
         "toggle-state",
+        "toggle-type",
+        "icon-name",
         "children-display",
     ];
     let reply = conn
@@ -497,19 +545,36 @@ async fn read_menu(conn: &Connection, item: &Item, about_to_show: bool) -> Resul
             &(0_i32, -1_i32, fields),
         )
         .await?;
-    let (_revision, layout): (u32, Layout) = reply.body().deserialize()?;
+    let (revision, layout): (u32, Layout) = reply.body().deserialize()?;
     let mut budget = MAX_MENU_ENTRIES;
     let root = entry_from_layout(layout, 0, &mut budget, &mut BTreeSet::new())?;
+    if root.id != 0 {
+        return Err(invalid("DBusMenu returned a non-root layout"));
+    }
     Ok(Menu {
         item: item.id.clone(),
+        path: path.clone(),
+        revision,
+        generation: 0, // Assigned only by the local Host.
         entries: root.children,
+    })
+}
+fn submenu_actionable(entries: &[MenuEntry], id: i32) -> bool {
+    entries.iter().any(|entry| {
+        entry.visible
+            && entry.enabled
+            && !entry.separator
+            && ((entry.id == id && entry.has_submenu) || submenu_actionable(&entry.children, id))
     })
 }
 fn actionable(entries: &[MenuEntry], id: i32) -> bool {
     entries.iter().any(|entry| {
         entry.visible
             && entry.enabled
-            && ((entry.id == id && !entry.separator && entry.children.is_empty())
+            && ((entry.id == id
+                && !entry.separator
+                && !entry.has_submenu
+                && entry.children.is_empty())
                 || actionable(&entry.children, id))
     })
 }
@@ -520,6 +585,7 @@ struct Host {
     watcher_owner: Option<String>,
     registrations: BTreeMap<ItemId, String>,
     snapshot: Snapshot,
+    menu_generation: u64,
 }
 impl Host {
     fn new(name: String) -> Self {
@@ -529,7 +595,16 @@ impl Host {
             watcher_owner: None,
             registrations: BTreeMap::new(),
             snapshot: Snapshot::unavailable("Waiting for status notifier watcher"),
+            menu_generation: 0,
         }
+    }
+    fn publish_menu(&mut self, mut menu: Menu) {
+        self.menu_generation = self
+            .menu_generation
+            .checked_add(1)
+            .expect("tray menu generation exhausted");
+        menu.generation = self.menu_generation;
+        self.snapshot.menu = Some(menu);
     }
     async fn ensure_watcher(&mut self, conn: &Connection) -> Result<()> {
         let dbus = DBusProxy::new(conn).await?;
@@ -609,9 +684,11 @@ impl Host {
             }
         }
         if self.snapshot.menu.as_ref().is_some_and(|menu| {
-            !items
-                .iter()
-                .any(|item| item.id == menu.item && item.menu_path.is_some())
+            !items.iter().any(|item| {
+                item.id == menu.item
+                    && item.status != "Passive"
+                    && item.menu_path.as_deref() == Some(menu.path.as_str())
+            })
         }) {
             self.snapshot.menu = None;
         }
@@ -632,34 +709,109 @@ impl Host {
         match cmd {
             Command::OpenMenu { id } => {
                 self.snapshot.menu = None;
-                self.snapshot.menu = Some(read_menu(conn, self.item_at(&id)?, true).await?);
-            }
-            Command::MenuEvent { id, item_id } => {
                 let item = self.item_at(&id)?;
-                let menu = self
+                if item.status == "Passive" {
+                    return Err(invalid("Status item not visible"));
+                }
+                let menu = read_menu(conn, item, true).await?;
+                self.publish_menu(menu);
+            }
+            Command::OpenSubmenu {
+                id,
+                item_id,
+                generation,
+            } => {
+                self.item_at(&id)?;
+                let expected = self
                     .snapshot
                     .menu
                     .as_ref()
-                    .filter(|menu| menu.item == id)
-                    .ok_or_else(|| invalid("Menu is no longer open"))?;
-                if !actionable(&menu.entries, item_id) {
+                    .filter(|menu| menu.item == id && menu.generation == generation)
+                    .cloned()
+                    .ok_or_else(|| invalid("Menu generation is no longer open"))?;
+                if !submenu_actionable(&expected.entries, item_id) {
+                    return Err(invalid("Menu submenu is hidden, disabled or missing"));
+                }
+                let item = read_item(conn, id.clone()).await?;
+                if item.status == "Passive"
+                    || item.menu_path.as_deref() != Some(expected.path.as_str())
+                {
+                    self.snapshot.menu = None;
+                    return Err(invalid("Menu path or visibility changed"));
+                }
+                let observed = read_menu(conn, &item, false).await?;
+                if !expected.same_wire_content(&observed) {
+                    self.publish_menu(observed);
+                    return Err(invalid("Menu changed; choose a current entry"));
+                }
+                // Actual DBusMenu lazy submenu preparation only; no clicked Event.
+                conn.call_method(
+                    Some(id.owner.as_str()),
+                    expected.path.as_str(),
+                    Some(MENU),
+                    "AboutToShow",
+                    &(item_id,),
+                )
+                .await?;
+                let observed = read_menu(conn, &item, false).await?;
+                if !expected.same_wire_content(&observed) {
+                    self.publish_menu(observed);
+                }
+            }
+            Command::MenuEvent {
+                id,
+                item_id,
+                generation,
+            } => {
+                self.item_at(&id)?;
+                let expected = self
+                    .snapshot
+                    .menu
+                    .as_ref()
+                    .filter(|menu| menu.item == id && menu.generation == generation)
+                    .cloned()
+                    .ok_or_else(|| invalid("Menu generation is no longer open"))?;
+                if !actionable(&expected.entries, item_id) {
                     return Err(invalid(
                         "Menu entry is hidden, disabled, missing or a submenu",
                     ));
                 }
-                let path = item
-                    .menu_path
-                    .as_ref()
-                    .ok_or_else(|| invalid("No menu path"))?;
+                // A user click gets one fresh read from the exact unique
+                // producer. No polling and no replay after an ambiguous write.
+                let item = read_item(conn, id.clone()).await?;
+                if item.status == "Passive"
+                    || item.menu_path.as_deref() != Some(expected.path.as_str())
+                {
+                    self.snapshot.menu = None;
+                    return Err(invalid("Menu path or visibility changed"));
+                }
+                let observed = read_menu(conn, &item, false).await?;
+                if !expected.same_wire_content(&observed) {
+                    self.publish_menu(observed);
+                    return Err(invalid("Menu changed; choose a current entry"));
+                }
+                // The DBusMenu Event signature has no revision field. This
+                // prevents observed staleness, but remote owners can still
+                // change immediately after the read; no atomic claim.
                 conn.call_method(
                     Some(id.owner.as_str()),
-                    path.as_str(),
+                    expected.path.as_str(),
                     Some(MENU),
                     "Event",
                     &(item_id, "clicked", zbus::zvariant::Value::I32(0), 0_u32),
                 )
                 .await?;
                 self.snapshot.menu = None;
+            }
+            Command::CloseMenuGeneration { generation } => {
+                if self
+                    .snapshot
+                    .menu
+                    .as_ref()
+                    .is_some_and(|menu| menu.generation == generation)
+                {
+                    self.snapshot.menu = None;
+                }
             }
             Command::CloseMenu => self.snapshot.menu = None,
             Command::Activate { ref id, x, y }
@@ -747,11 +899,11 @@ impl Host {
                 }
                 if self.snapshot.menu.as_ref().is_some_and(|menu| {
                     menu.item == id
-                        && !self
-                            .snapshot
-                            .items
-                            .iter()
-                            .any(|item| item.id == id && item.menu_path.is_some())
+                        && !self.snapshot.items.iter().any(|item| {
+                            item.id == id
+                                && item.status != "Passive"
+                                && item.menu_path.as_deref() == Some(menu.path.as_str())
+                        })
                 }) {
                     self.snapshot.menu = None;
                 }
@@ -763,7 +915,9 @@ impl Host {
             let item = self.item_at(&open.item)?;
             if item.id.owner == sender && item.menu_path.as_deref() == h.path().map(|p| p.as_str())
             {
-                self.snapshot.menu = Some(read_menu(conn, item, false).await?);
+                let fresh = read_menu(conn, item, false).await;
+                self.snapshot.menu = None;
+                self.publish_menu(fresh?);
             }
         }
         Ok(())
@@ -909,6 +1063,9 @@ mod tests {
             enabled,
             separator: false,
             toggle_state: None,
+            toggle_type: String::new(),
+            icon_name: String::new(),
+            has_submenu: false,
             children: vec![],
         };
         assert!(actionable(&[leaf(5, true, true)], 5));
@@ -972,6 +1129,7 @@ mod peer_tests {
     }
     struct WireMenu {
         events: Arc<AtomicI32>,
+        revision: Arc<std::sync::atomic::AtomicU32>,
     }
     #[zbus::interface(name = "com.canonical.dbusmenu")]
     impl WireMenu {
@@ -981,13 +1139,19 @@ mod peer_tests {
         }
         fn get_layout(&self, id: i32, _depth: i32, _properties: Vec<String>) -> (u32, Layout) {
             assert_eq!(id, 0);
+            let revision = self.revision.load(Ordering::Acquire);
             let p = HashMap::from([(
                 "label".to_owned(),
-                OwnedValue::try_from(Value::from("Wire entry")).unwrap(),
+                OwnedValue::try_from(Value::from(if revision == 1 {
+                    "Wire entry"
+                } else {
+                    "Replacement"
+                }))
+                .unwrap(),
             )]);
             let child = (7_i32, p, Vec::<OwnedValue>::new());
             (
-                1,
+                revision,
                 (
                     0,
                     HashMap::new(),
@@ -1007,6 +1171,7 @@ mod peer_tests {
             let guid = Guid::generate();
             let calls = Arc::new(AtomicI32::new(0));
             let events = Arc::new(AtomicI32::new(0));
+            let revision = Arc::new(std::sync::atomic::AtomicU32::new(1));
             let server = ConnectionBuilder::authenticated_socket(a, guid.clone())
                 .unwrap()
                 .p2p()
@@ -1024,6 +1189,7 @@ mod peer_tests {
                     MENU_PATH,
                     WireMenu {
                         events: events.clone(),
+                        revision: revision.clone(),
                     },
                 )
                 .unwrap()
@@ -1088,6 +1254,7 @@ mod peer_tests {
             host.handle_command(&client, Command::OpenMenu { id: id.clone() })
                 .await
                 .unwrap();
+            let generation = host.snapshot.menu.as_ref().unwrap().generation;
             assert_eq!(
                 host.snapshot.menu.as_ref().unwrap().entries[0].label,
                 "Wire entry"
@@ -1097,17 +1264,61 @@ mod peer_tests {
                     &client,
                     Command::MenuEvent {
                         id: id.clone(),
-                        item_id: 99
+                        item_id: 99,
+                        generation,
                     }
                 )
                 .await
                 .is_err()
             );
+            // The remote menu can replace the label/meaning at the same id
+            // before its signal is dispatched by our worker. Re-query rejects
+            // the old displayed generation before sending an Event.
+            revision.store(2, Ordering::Release);
+            assert!(
+                host.handle_command(
+                    &client,
+                    Command::MenuEvent {
+                        id: id.clone(),
+                        item_id: 7,
+                        generation,
+                    }
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(events.load(Ordering::Acquire), 0);
+            let current = host.snapshot.menu.as_ref().unwrap();
+            assert_eq!(current.revision, 2);
+            assert_eq!(current.entries[0].label, "Replacement");
+            assert_ne!(current.generation, generation);
+            let current_generation = current.generation;
+            host.handle_command(&client, Command::CloseMenuGeneration { generation })
+                .await
+                .unwrap();
+            assert_eq!(
+                host.snapshot.menu.as_ref().unwrap().generation,
+                current_generation
+            );
+            assert!(
+                host.handle_command(
+                    &client,
+                    Command::MenuEvent {
+                        id: id.clone(),
+                        item_id: 7,
+                        generation,
+                    }
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(events.load(Ordering::Acquire), 0);
             host.handle_command(
                 &client,
                 Command::MenuEvent {
                     id: id.clone(),
                     item_id: 7,
+                    generation: current_generation,
                 },
             )
             .await

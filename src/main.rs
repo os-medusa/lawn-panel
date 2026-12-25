@@ -4,16 +4,24 @@ pub use lawn_panel::symbols;
 use lawn_panel::{APP_ID, Clock, ThemePreference};
 use std::{env, io};
 
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+mod application_menu;
 #[cfg(feature = "gui")]
 mod calendar;
 #[cfg(all(feature = "gui", feature = "desktop"))]
 mod control;
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+mod keyboard_menu;
+#[cfg(all(feature = "gui", feature = "tray"))]
+mod notification_center;
 #[cfg(feature = "gui")]
 mod panel;
 #[cfg(feature = "gui")]
 mod pointer_popup;
 #[cfg(all(feature = "gui", feature = "desktop"))]
 mod session_menu;
+#[cfg(all(feature = "gui", feature = "tray"))]
+mod tray_menu;
 
 fn main() {
     if let Err(err) = run() {

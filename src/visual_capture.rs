@@ -213,7 +213,7 @@ impl Render for FixtureStrip {
                 Some(bar::ICON_SIZE),
             ),
             status(battery, false, None),
-            status(div().child("US").into_any_element(), false, None),
+            panel_strip::keyboard(&style, "US", false).into_any_element(),
             status(
                 symbol(Symbol::ControlCenter),
                 self.checked,

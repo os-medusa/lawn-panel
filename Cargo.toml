@@ -8,14 +8,23 @@ description = "Standalone menu bar and desktop status panel for Lawn"
 
 [features]
 visual-capture = ["gui", "desktop", "gpui/test-support", "gpui_platform/headless-renderer", "gpui_platform/text-system", "dep:image"]
-default = ["gui", "desktop", "tray", "audio"]
-gui = ["dep:gpui", "dep:gpui_platform", "lawn-toolkit?/gpui-fast"]
+default = ["gui", "desktop", "tray", "audio", "native-protocols"]
+gui = ["dep:gpui", "dep:gpui_platform", "lawn-toolkit?/gpui-fast", "dep:image"]
+compositor-protocols = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-scanner", "dep:wayland-protocols-wlr", "dep:bitflags"]
+native-protocols = ["gui", "compositor-protocols", "dep:gpui_platform_linux", "dep:raw-window-handle", "dep:async-channel"]
 desktop = ["dep:lawn-clients", "dep:lawn-toolkit", "dep:async-channel", "dep:async-io", "dep:futures-lite", "lawn-toolkit/native-locale", "dep:libloading", "dep:libc"]
 tray = ["desktop", "dep:zbus", "dep:image"]
 audio = ["desktop", "lawn-clients/native-audio", "dep:libc"]
 
 [dependencies]
 jiff = "=1.1.1"
+wayland-client = { version = "=0.31.15", optional = true }
+wayland-backend = { version = "=0.3.17", optional = true }
+wayland-scanner = { version = "=0.31.11", optional = true }
+wayland-protocols-wlr = { version = "=0.3.12", features = ["client"], optional = true }
+bitflags = { version = "=2.13.2", optional = true }
+raw-window-handle = { version = "=0.6.2", optional = true }
+gpui_platform_linux = { package = "gpui-fast-linux", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
 lawn-clients = { path = "deps/lawn-framework/clients", optional = true }
@@ -32,6 +41,9 @@ libloading = { version = "=0.8.9", optional = true }
 
 [dev-dependencies]
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "bus-impl"] }
+
+[patch.crates-io]
+gpui-fast-linux = { path = "deps/gpui-fast-linux" }
 
 [[example]]
 name = "visual-capture"

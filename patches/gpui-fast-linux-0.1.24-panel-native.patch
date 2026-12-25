@@ -1,0 +1,759 @@
+--- a/src/gpui_platform_linux.rs
++++ b/src/gpui_platform_linux.rs
+@@ -4,3 +4,9 @@
+ mod linux;
+ 
+ pub use linux::{current_platform, linux_platform};
++
++#[cfg(feature = "wayland")]
++pub use linux::{
++    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
++    NativeWaylandWindow, native_wayland_window,
++};
+--- a/src/linux.rs
++++ b/src/linux.rs
+@@ -26,6 +26,11 @@
+ pub(crate) use text_system::*;
+ #[cfg(feature = "wayland")]
+ pub(crate) use wayland::*;
++#[cfg(feature = "wayland")]
++pub use wayland::{
++    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
++    NativeWaylandWindow, native_wayland_window,
++};
+ #[cfg(feature = "x11")]
+ pub(crate) use x11::*;
+ 
+--- a/src/linux/platform.rs
++++ b/src/linux/platform.rs
+@@ -662,7 +662,21 @@
+             .take()
+             .expect("App is already running");
+         event_loop
+-            .run(None, &mut (), |_| self.apply_pending_mode())
++            .run(None, &mut (), |_| {
++                self.apply_pending_mode();
++                #[cfg(feature = "wayland")]
++                {
++                    let client = match &*self.connection.borrow() {
++                        DisplayConnection::Wayland(connection) => {
++                            Some(connection.extension_client())
++                        }
++                        _ => None,
++                    };
++                    if let Some(client) = client {
++                        client.dispatch_native_extensions();
++                    }
++                }
++            })
+             .log_err();
+ 
+         let quit = self.with_common(|common| common.callbacks.quit.take());
+--- a/src/linux/wayland.rs
++++ b/src/linux/wayland.rs
+@@ -11,6 +11,10 @@
+ mod layer_shell;
+ 
+ pub(crate) use client::*;
++pub use client::{
++    NativeLayerBlur, NativePointerPress, NativeWaylandDispatch, NativeWaylandLayer,
++    NativeWaylandWindow, native_wayland_window,
++};
+ 
+ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape;
+ 
+--- a/src/linux/wayland/client.rs
++++ b/src/linux/wayland/client.rs
+@@ -1,6 +1,6 @@
+ // Modified by Longbridge for gpui-fast.
+ use std::{
+-    cell::{RefCell, RefMut},
++    cell::{Cell, RefCell, RefMut},
+     fs::File,
+     hash::Hash,
+     ops::Range,
+@@ -363,6 +363,11 @@
+ 
+ pub(crate) struct WaylandClientState {
+     serial_tracker: SerialTracker,
++    native_extensions: FxHashMap<u64, NativeExtension>,
++    next_native_extension: u64,
++    pointer_press: Option<(ObjectId, NativePointerPress)>,
++    native_pointer_surface: Option<ObjectId>,
++    native_pointer_available: bool,
+     globals: Globals,
+     pub(super) gpu_context: GpuContext,
+     pub(super) compositor_gpu: Option<CompositorGpuHint>,
+@@ -813,6 +818,19 @@
+         let client = self.get_client();
+         let mut state = client.borrow_mut();
+         let closed_window = state.windows.remove(surface_id).unwrap();
++        state
++            .native_extensions
++            .retain(|_, extension| &extension.surface != surface_id);
++        if state
++            .pointer_press
++            .as_ref()
++            .is_some_and(|(surface, _)| surface == surface_id)
++        {
++            state.pointer_press = None;
++        }
++        if state.native_pointer_surface.as_ref() == Some(surface_id) {
++            state.native_pointer_surface = None;
++        }
+         crate::fast::composition::wayland::forget_input_surfaces(&mut state, &closed_window);
+         if let Some(window) = state.mouse_focused_window.take()
+             && !window.ptr_eq(&closed_window)
+@@ -886,6 +904,265 @@
+     }
+ }
+ 
++// The registry contains only weak references; raw handles are compared, never dereferenced
++// or wrapped as foreign proxies. The returned handle rechecks its live window generation.
++thread_local! {
++    static NATIVE_CLIENTS: RefCell<Vec<Weak<RefCell<WaylandClientState>>>> = const { RefCell::new(Vec::new()) };
++}
++
++type ExtensionCallback = Rc<RefCell<dyn FnMut() -> bool>>;
++struct NativeExtension {
++    surface: ObjectId,
++    active: Rc<Cell<bool>>,
++    callback: ExtensionCallback,
++    disconnected: Option<Box<dyn FnOnce()>>,
++}
++impl Drop for NativeExtension {
++    fn drop(&mut self) {
++        if let Some(disconnected) = self.disconnected.take() {
++            disconnected();
++        }
++    }
++}
++
++/// A main-thread, generation-bound view of an existing GPUI-owned Wayland window.
++/// The backend continues to own surface roles, socket reads and native event dispatch.
++pub struct NativeWaylandWindow {
++    client: Weak<RefCell<WaylandClientState>>,
++    surface: ObjectId,
++}
++
++/// The actual layer-shell object and last submitted logical surface extent.
++/// This is a client-side presentation milestone, not a compositor visibility guarantee.
++pub struct NativeWaylandLayer {
++    pub role: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
++    pub output_name: Option<String>,
++    pub width: i32,
++    pub height: i32,
++    /// Advances only when the renderer successfully submits a new buffer.
++    pub presentation_generation: u64,
++}
++
++/// Optional layer-only override of GPUI's normal window blur. Region is in logical
++/// surface-local coordinates; opaque layers never request an explicit region.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub enum NativeLayerBlur {
++    #[default]
++    Default,
++    Disabled,
++    Region {
++        x: i32,
++        y: i32,
++        width: i32,
++        height: i32,
++        radius: i32,
++    },
++}
++
++/// A single-use, actual button press delivered to this native surface.
++pub struct NativePointerPress {
++    serial: u32,
++    received_at: Instant,
++}
++
++impl NativePointerPress {
++    pub fn serial(&self) -> u32 {
++        self.serial
++    }
++    pub fn received_at(&self) -> Instant {
++        self.received_at
++    }
++}
++
++/// Resolve a live GPUI-owned window without creating another Wayland connection.
++pub fn native_wayland_window(
++    host: &(impl raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle + ?Sized),
++) -> Option<NativeWaylandWindow> {
++    use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
++    let RawWindowHandle::Wayland(window) = host.window_handle().ok()?.as_raw() else {
++        return None;
++    };
++    let RawDisplayHandle::Wayland(display) = host.display_handle().ok()?.as_raw() else {
++        return None;
++    };
++    NATIVE_CLIENTS.with(|clients| {
++        let clients = clients.try_borrow().ok()?;
++        for client in clients.iter() {
++            let Some(owner) = client.upgrade() else {
++                continue;
++            };
++            let Ok(state) = owner.try_borrow() else {
++                continue;
++            };
++            for (id, window_state) in &state.windows {
++                if id.as_ptr().cast::<std::ffi::c_void>() != window.surface.as_ptr() {
++                    continue;
++                }
++                let surface = window_state.surface();
++                let backend = surface.backend().upgrade()?;
++                if backend.display_ptr().cast::<std::ffi::c_void>() == display.display.as_ptr() {
++                    return Some(NativeWaylandWindow {
++                        client: client.clone(),
++                        surface: id.clone(),
++                    });
++                }
++            }
++        }
++        None
++    })
++}
++
++impl NativeWaylandWindow {
++    fn with_window<T>(&self, f: impl FnOnce(&WaylandWindowStatePtr) -> Option<T>) -> Option<T> {
++        let owner = self.client.upgrade()?;
++        let state = owner.try_borrow().ok()?;
++        f(state
++            .windows
++            .get(&self.surface)
++            .filter(|w| w.native_access_live())?)
++    }
++
++    pub fn is_alive(&self) -> bool {
++        self.with_window(|_| Some(())).is_some()
++    }
++
++    /// Owned clone of the real Rust backend; callers may create an event queue and make
++    /// nonblocking requests. Do not read, roundtrip, or block on this connection. Release
++    /// guest objects and queues when the subscription/window closes.
++    pub fn connection(&self) -> Option<Connection> {
++        self.with_window(|window| {
++            Some(Connection::from_backend(
++                window.surface().backend().upgrade()?,
++            ))
++        })
++    }
++
++    pub fn is_layer(&self) -> bool {
++        self.with_window(|window| window.layer_surface()).is_some()
++    }
++
++    pub fn presented_layer(&self) -> Option<NativeWaylandLayer> {
++        let owner = self.client.upgrade()?;
++        let state = owner.try_borrow().ok()?;
++        state
++            .windows
++            .get(&self.surface)?
++            .native_presented_layer(&state.outputs)
++    }
++
++    /// Request exact region blur on the existing layer role/effect owner. Updates
++    /// are double-buffered with GPUI's next ordinary surface commit.
++    pub fn set_layer_blur(&self, blur: NativeLayerBlur) -> bool {
++        let Some(window) = self.with_window(|window| Some(window.clone())) else {
++            return false;
++        };
++        window.set_native_layer_blur(blur)
++    }
++
++    pub fn take_pointer_press(&self) -> Option<NativePointerPress> {
++        let owner = self.client.upgrade()?;
++        let mut state = owner.try_borrow_mut().ok()?;
++        if state
++            .windows
++            .get(&self.surface)
++            .is_none_or(|w| !w.native_access_live())
++        {
++            return None;
++        }
++        let (surface, _) = state.pointer_press.as_ref()?;
++        if surface != &self.surface {
++            return None;
++        }
++        let (_, press) = state.pointer_press.take()?;
++        (press.received_at.elapsed() <= Duration::from_secs(5)).then_some(press)
++    }
++
++    /// Run nonblocking guest queue dispatch after GPUI's native dispatch on the UI thread.
++    /// Return false to unsubscribe. No second read watcher or timer is installed. Callback
++    /// must not synchronously roundtrip or directly re-enter a borrowed App.
++    /// The disconnect callback also runs when the window/connection disappears;
++    /// release guest queues and proxies there, without re-entering GPUI.
++    pub fn register_dispatch(
++        &self,
++        callback: impl FnMut() -> bool + 'static,
++        disconnected: impl FnOnce() + 'static,
++    ) -> Option<NativeWaylandDispatch> {
++        let owner = self.client.upgrade()?;
++        let mut state = owner.try_borrow_mut().ok()?;
++        if state
++            .windows
++            .get(&self.surface)
++            .is_none_or(|w| !w.native_access_live())
++        {
++            return None;
++        }
++        let id = state.next_native_extension.checked_add(1)?;
++        state.next_native_extension = id;
++        let active = Rc::new(Cell::new(true));
++        state.native_extensions.insert(
++            id,
++            NativeExtension {
++                surface: self.surface.clone(),
++                active: active.clone(),
++                callback: Rc::new(RefCell::new(callback)),
++                disconnected: Some(Box::new(disconnected)),
++            },
++        );
++        state.common.borrow().signal.wakeup();
++        Some(NativeWaylandDispatch {
++            client: self.client.clone(),
++            id,
++            active,
++        })
++    }
++}
++
++/// Registration lifetime; dropping it or the native window removes the callback.
++pub struct NativeWaylandDispatch {
++    client: Weak<RefCell<WaylandClientState>>,
++    id: u64,
++    active: Rc<Cell<bool>>,
++}
++
++impl Drop for NativeWaylandDispatch {
++    fn drop(&mut self) {
++        self.active.set(false);
++        if let Some(owner) = self.client.upgrade()
++            && let Ok(mut state) = owner.try_borrow_mut()
++        {
++            state.native_extensions.remove(&self.id);
++        }
++    }
++}
++
++impl WaylandClientStatePtr {
++    pub(crate) fn dispatch_native_extensions(&self) {
++        let Some(owner) = self.0.upgrade() else {
++            return;
++        };
++        let callbacks = owner
++            .borrow()
++            .native_extensions
++            .iter()
++            .map(|(id, extension)| (*id, extension.active.clone(), extension.callback.clone()))
++            .collect::<Vec<_>>();
++        for (id, active, callback) in callbacks {
++            if !owner.borrow().native_extensions.contains_key(&id) {
++                continue;
++            }
++            if !active.get() || !callback.borrow_mut()() {
++                owner.borrow_mut().native_extensions.remove(&id);
++            }
++        }
++    }
++}
++
++impl WaylandConnection {
++    pub(crate) fn extension_client(&self) -> WaylandClientStatePtr {
++        WaylandClientStatePtr(Rc::downgrade(&self.0))
++    }
++}
++
+ /// A connection to the Wayland compositor.
+ ///
+ /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
+@@ -905,6 +1182,7 @@
+         }
+ 
+         let mut state = self.0.borrow_mut();
++        state.native_extensions.clear();
+         state.windows.clear();
+ 
+         if let Some(wl_pointer) = &state.wl_pointer {
+@@ -1072,6 +1350,11 @@
+ 
+         let state = Rc::new(RefCell::new(WaylandClientState {
+             serial_tracker: SerialTracker::new(),
++            native_extensions: FxHashMap::default(),
++            next_native_extension: 0,
++            pointer_press: None,
++            native_pointer_surface: None,
++            native_pointer_available: false,
+             globals,
+             gpu_context,
+             compositor_gpu,
+@@ -1246,6 +1529,11 @@
+             "failed to register Wayland connection source",
+         )?;
+ 
++        NATIVE_CLIENTS.with(|clients| {
++            let mut clients = clients.borrow_mut();
++            clients.retain(|client| client.strong_count() != 0);
++            clients.push(Rc::downgrade(&client.0));
++        });
+         Ok(client)
+     }
+ 
+@@ -1978,6 +2266,9 @@
+         {
+             let client = state.get_client();
+             let mut state = client.borrow_mut();
++            state.native_pointer_surface = None;
++            state.pointer_press = None;
++            state.native_pointer_available = capabilities.contains(wl_seat::Capability::Pointer);
+             if capabilities.contains(wl_seat::Capability::Keyboard) {
+                 let keyboard = seat.get_keyboard(qh, ());
+ 
+@@ -2445,6 +2736,10 @@
+                 surface_y,
+                 ..
+             } => {
++                if state.native_pointer_available && state.wl_pointer.as_ref() == Some(wl_pointer) {
++                    state.pointer_press = None;
++                    state.native_pointer_surface = Some(surface.id());
++                }
+                 let position = point(px(surface_x as f32), px(surface_y as f32));
+                 let position = crate::fast::composition::wayland::pointer_position(
+                     &mut state,
+@@ -2488,6 +2783,11 @@
+                 }
+             }
+             wl_pointer::Event::Leave { .. } => {
++                if state.native_pointer_available && state.wl_pointer.as_ref() == Some(wl_pointer) {
++                    state.pointer_press = None;
++                    state.native_pointer_surface = None;
++                }
++
+                 if let Some(focused_window) = state.mouse_focused_window.clone() {
+                     let input = PlatformInput::MouseExited(MouseExitEvent {
+                         position: state.mouse_location.unwrap(),
+@@ -2574,6 +2874,32 @@
+                         .mouse_focused_window
+                         .as_ref()
+                         .map(|window| window.surface());
++                    if state.native_pointer_available
++                        && state.wl_pointer.as_ref() == Some(wl_pointer)
++                    {
++                        // The actual enter surface must be the GPUI window itself.
++                        // Composition children can route events to their parent, but
++                        // cannot lend that parent's native press token.
++                        state.pointer_press =
++                            if linux_button_to_gpui(button) == Some(MouseButton::Left) {
++                                focused_surface
++                                    .as_ref()
++                                    .filter(|surface| {
++                                        state.native_pointer_surface.as_ref() == Some(&surface.id())
++                                    })
++                                    .map(|surface| {
++                                        (
++                                            surface.id(),
++                                            NativePointerPress {
++                                                serial,
++                                                received_at: Instant::now(),
++                                            },
++                                        )
++                                    })
++                            } else {
++                                None
++                            };
++                    }
+                     state.serial_tracker.update_with_focused_surface(
+                         SerialKind::MousePress,
+                         serial,
+--- a/src/linux/wayland/window.rs
++++ b/src/linux/wayland/window.rs
+@@ -44,6 +44,7 @@
+     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
+     WindowKind, WindowParams, WindowVisibility,
+     layer_shell::{Anchor, LayerShellNotSupportedError},
++    point,
+     popup::PopupOptions,
+     px, size,
+ };
+@@ -138,6 +139,9 @@
+     hovered: bool,
+     redraw_requested: bool,
+     presentation: PresentationState,
++    native_presented_extent: Option<(i32, i32)>,
++    native_presentation_generation: u64,
++    native_layer_blur: super::NativeLayerBlur,
+     pending_frame_callback: Option<wl_callback::WlCallback>,
+     in_progress_configure: Option<InProgressConfigure>,
+     resize_throttle: bool,
+@@ -205,6 +209,7 @@
+                     layer_surface,
+                     options.anchor,
+                     params.window_bounds.get_bounds().size,
++                    target_output.as_ref().map(Proxy::id),
+                 ),
+             ));
+         }
+@@ -318,6 +323,8 @@
+     anchor: Anchor,
+     /// Last `set_size` request in protocol units. A zero axis is left to the compositor.
+     requested_size: Size<u32>,
++    // Exact requested output, if the caller supplied one to get_layer_surface.
++    native_target_output: Option<ObjectId>,
+ }
+ 
+ impl WaylandLayerSurfaceState {
+@@ -325,11 +332,13 @@
+         layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+         anchor: Anchor,
+         size: Size<Pixels>,
++        native_target_output: Option<ObjectId>,
+     ) -> Self {
+         let mut layer = Self {
+             layer_surface,
+             anchor,
+             requested_size: Size::default(),
++            native_target_output,
+         };
+         layer.request_size(size);
+         layer
+@@ -589,6 +598,7 @@
+     state: Rc<RefCell<WaylandWindowState>>,
+     callbacks: Rc<RefCell<Callbacks>>,
+     frame_loop: Rc<Cell<FrameLoop>>,
++    native_closed: Rc<Cell<bool>>,
+     frame_ping: Ping,
+ }
+ 
+@@ -690,6 +700,9 @@
+             hovered: false,
+             redraw_requested: false,
+             presentation: PresentationState::Unpresented,
++            native_presented_extent: None,
++            native_presentation_generation: 0,
++            native_layer_blur: super::NativeLayerBlur::Default,
+             pending_frame_callback: None,
+             in_progress_window_controls: None,
+             window_controls: WindowControls::default(),
+@@ -792,6 +805,7 @@
+ 
+ impl Drop for WaylandWindow {
+     fn drop(&mut self) {
++        self.0.native_closed.set(true);
+         self.0.frame_loop.set(FrameLoop::Parked);
+ 
+         let mut state = self.0.state.borrow_mut();
+@@ -905,6 +919,7 @@
+             )?)),
+             callbacks: Rc::new(RefCell::new(Callbacks::default())),
+             frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
++            native_closed: Rc::new(Cell::new(false)),
+             frame_ping,
+         });
+ 
+@@ -938,6 +953,104 @@
+         self.state.borrow().surface_state.layer_surface().cloned()
+     }
+ 
++    pub(super) fn native_access_live(&self) -> bool {
++        !self.native_closed.get()
++    }
++
++    pub(super) fn native_presented_layer(
++        &self,
++        live_outputs: &FxHashMap<ObjectId, Output>,
++    ) -> Option<super::NativeWaylandLayer> {
++        if !self.native_access_live() {
++            return None;
++        }
++        let state = self.state.try_borrow().ok()?;
++        if !matches!(
++            state.presentation,
++            PresentationState::Presented | PresentationState::RetryAfterPresent
++        ) {
++            return None;
++        }
++        let (width, height) = state.native_presented_extent?;
++        let WaylandSurfaceState::LayerShell(layer) = &state.surface_state else {
++            return None;
++        };
++        // primary_output_scale deliberately caches a last-departed output and
++        // ranks simultaneous outputs by scale. Neither is an exact current
++        // layer output for a privileged shell consumer. Cross-check enter IDs
++        // against the live registry (hotplug can remove globals without Leave).
++        let output_name = if let Some(target) = &layer.native_target_output {
++            state
++                .outputs
++                .contains_key(target)
++                .then(|| live_outputs.get(target).and_then(|o| o.name.clone()))
++                .flatten()
++        } else {
++            let mut entered = state.outputs.keys().filter_map(|id| live_outputs.get(id));
++            let current = entered.next();
++            if entered.next().is_some() {
++                None
++            } else {
++                current.and_then(|output| output.name.clone())
++            }
++        };
++        Some(super::NativeWaylandLayer {
++            role: layer.layer_surface.clone(),
++            output_name,
++            width,
++            height,
++            presentation_generation: state.native_presentation_generation,
++        })
++    }
++
++    pub(super) fn set_native_layer_blur(&self, blur: super::NativeLayerBlur) -> bool {
++        let Ok(mut state) = self.state.try_borrow_mut() else {
++            return false;
++        };
++        if state.surface_state.layer_surface().is_none() {
++            return false;
++        }
++        let valid = match blur {
++            super::NativeLayerBlur::Region {
++                x,
++                y,
++                width,
++                height,
++                radius,
++            } => {
++                x >= 0
++                    && y >= 0
++                    && width > 0
++                    && height > 0
++                    && radius >= 0
++                    && x.checked_add(width)
++                        .is_some_and(|end| end <= state.bounds.size.width.to_i32())
++                    && y.checked_add(height)
++                        .is_some_and(|end| end <= state.bounds.size.height.to_i32())
++            }
++            _ => true,
++        };
++        let blur = if valid {
++            blur
++        } else {
++            super::NativeLayerBlur::Disabled
++        };
++        if state.native_layer_blur != blur {
++            if blur == super::NativeLayerBlur::Default
++                && let Some(old_blur) = state.kde_blur.take()
++            {
++                if let Some(manager) = &state.globals.kde_blur_manager {
++                    manager.unset(&state.surface);
++                }
++                old_blur.release();
++            }
++            state.native_layer_blur = blur;
++            update_window(state);
++            self.request_redraw();
++        }
++        valid
++    }
++
+     /// This window's xdg window geometry in surface-local coordinates. Child popup anchor
+     /// rectangles are relative to it, while gpui coordinates are surface-local.
+     pub(crate) fn window_geometry(&self) -> Bounds<Pixels> {
+@@ -1611,6 +1724,9 @@
+     }
+ 
+     pub(crate) fn close(&self) {
++        // Native Closed/PopupDone must retire guest authority immediately,
++        // before the application's asynchronous Window removal callback.
++        self.native_closed.set(true);
+         let state = self.state.borrow();
+         // Closing is deferred to a task, which can run after the client is dropped by a switch to
+         // headless mode. The client's window map, and so any child window, is gone with it.
+@@ -2144,6 +2260,12 @@
+         }
+         if renderer.draw(scene) {
+             state.presentation = PresentationState::Presented;
++            state.native_presentation_generation =
++                state.native_presentation_generation.saturating_add(1);
++            state.native_presented_extent = Some((
++                f32::from(state.bounds.size.width).floor() as i32,
++                f32::from(state.bounds.size.height).floor() as i32,
++            ));
+             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+         } else {
+             state.presentation = state.presentation.failed();
+@@ -2520,6 +2642,75 @@
+         state.surface.set_opaque_region(None);
+     }
+ 
++    // An extension may request exactly one region on its layer. Keep this on the
++    // existing effect owner, with GPUI's normal buffer/commit cadence. Never turn
++    // a failed/invalid region into full-window blur.
++    if state.native_layer_blur != super::NativeLayerBlur::Default {
++        let explicit = match state.native_layer_blur {
++            super::NativeLayerBlur::Region {
++                x,
++                y,
++                width,
++                height,
++                radius,
++            } if state.background_appearance != WindowBackgroundAppearance::Opaque
++                && x.checked_add(width)
++                    .is_some_and(|end| end <= state.bounds.size.width.to_i32())
++                && y.checked_add(height)
++                    .is_some_and(|end| end <= state.bounds.size.height.to_i32()) =>
++            {
++                Some((
++                    Bounds {
++                        origin: point(x, y),
++                        size: size(width, height),
++                    },
++                    radius,
++                ))
++            }
++            _ => None,
++        };
++        if let Some((area, radius)) = explicit {
++            let blur_region = state
++                .globals
++                .compositor
++                .create_region(&state.globals.qh, ());
++            add_rounded_rect(area, Corners::from(px(radius as f32)), |x, y, w, h| {
++                blur_region.add(x, y, w, h)
++            });
++            if let Some(manager) = &state.globals.background_effects_manager {
++                if state.background_effects.is_none() {
++                    state.background_effects =
++                        Some(manager.get_background_effect(&state.surface, &state.globals.qh, ()));
++                }
++                state
++                    .background_effects
++                    .as_ref()
++                    .unwrap()
++                    .set_blur_region(Some(&blur_region));
++            } else if let Some(manager) = &state.globals.kde_blur_manager {
++                if state.kde_blur.is_none() {
++                    state.kde_blur = Some(manager.create(&state.surface, &state.globals.qh, ()));
++                }
++                let blur = state.kde_blur.as_ref().unwrap();
++                blur.set_region(Some(&blur_region));
++                blur.commit();
++            }
++            blur_region.destroy();
++        } else {
++            if let Some(effect) = state.background_effects.take() {
++                effect.destroy();
++            }
++            if let Some(blur) = state.kde_blur.take() {
++                if let Some(manager) = &state.globals.kde_blur_manager {
++                    manager.unset(&state.surface);
++                }
++                blur.release();
++            }
++        }
++        region.destroy();
++        return;
++    }
++
+     // Prefer the ext-background-effect protocol, as it is DE agnostic and
+     // replaces the deprecated kde-blur protocol, which is no longer supported
+     // since KDE Plasma 6.7.

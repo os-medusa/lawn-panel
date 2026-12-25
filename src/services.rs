@@ -93,9 +93,17 @@ pub struct Power {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearanceState {
+    pub owner: String,
     pub dark: bool,
+    pub reduce_transparency: bool,
     pub icon_theme: String,
     pub font_family: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyboardLayout {
+    pub owner: String,
+    pub current: String,
+    pub layouts: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Account {
@@ -134,6 +142,7 @@ pub struct Snapshot {
     pub power: Availability<Power>,
     pub brightness: Availability<Brightness>,
     pub appearance: Availability<AppearanceState>,
+    pub keyboard: Availability<KeyboardLayout>,
     pub timezone: Availability<String>,
     pub error: Option<String>,
 }
@@ -176,6 +185,14 @@ pub enum Command {
     PowerProfile {
         owner: String,
         profile: String,
+    },
+    DarkMode {
+        owner: String,
+        dark: bool,
+    },
+    KeyboardLayout {
+        owner: String,
+        layout: String,
     },
     Brightness {
         owner: String,
@@ -282,6 +299,7 @@ fn unavailable_all(reason: &str) -> Snapshot {
         power: Availability::Unavailable(reason.into()),
         brightness: Availability::Unavailable(reason.into()),
         appearance: Availability::Unavailable(reason.into()),
+        keyboard: Availability::Unavailable(reason.into()),
         timezone: Availability::Unavailable(reason.into()),
         error: None,
     }
@@ -304,10 +322,13 @@ enum ServiceKind {
     Account,
     Power,
     Appearance,
+    Keyboard,
     Time,
     Brightness,
 }
 const CORE: &str = "org.cutefish.Services";
+const KEYBOARD: &str = "org.cutefish.Keyboard1";
+const KEYBOARD_PATH: &str = "/org/cutefish/Keyboard1";
 const BRIGHT: &str = "org.cutefish.Services.Brightness";
 const BRIGHT_PATH: &str = "/org/cutefish/Services/Brightness";
 struct Worker {
@@ -336,6 +357,9 @@ struct Worker {
     plugins: Plugins,
     bluetooth: RefCell<Option<Source<Manager>>>,
     appearance: RefCell<Option<Source<Appearance>>>,
+    appearance_owner: RefCell<String>,
+    keyboard_owner: RefCell<String>,
+    keyboard_matches: RefCell<Vec<Slot>>,
     time: RefCell<Option<Source<TimeDate>>>,
     owner_watches: RefCell<Vec<NameWatch>>,
     bright_matches: RefCell<Vec<Match>>,
@@ -383,6 +407,7 @@ impl Worker {
                 Availability::Unavailable("Brightness / session bus unavailable".into());
             state.appearance =
                 Availability::Unavailable("Appearance / session bus unavailable".into());
+            state.keyboard = Availability::Unavailable("Keyboard / session bus unavailable".into());
         }
         let plugins = if system.is_some() {
             Plugins::system()
@@ -415,6 +440,9 @@ impl Worker {
             plugins,
             bluetooth: Default::default(),
             appearance: Default::default(),
+            appearance_owner: Default::default(),
+            keyboard_owner: Default::default(),
+            keyboard_matches: Default::default(),
             time: Default::default(),
             owner_watches: Default::default(),
             bright_matches: Default::default(),
@@ -530,6 +558,7 @@ impl Worker {
         if let Some(bus) = &self.session {
             self.watch(bus, CORE, ServiceKind::Appearance);
             self.watch(bus, CORE, ServiceKind::Brightness);
+            self.watch(bus, KEYBOARD, ServiceKind::Keyboard);
         }
     }
     fn owner(self: &Rc<Self>, kind: ServiceKind, owner: String) {
@@ -601,6 +630,7 @@ impl Worker {
                 }
             }
             ServiceKind::Appearance => {
+                self.appearance_owner.replace(owner.clone());
                 self.appearance.replace(None);
                 self.update(|s| {
                     s.appearance = if have {
@@ -617,6 +647,46 @@ impl Worker {
                         _subscriptions: subscriptions,
                     }));
                     self.update_appearance();
+                }
+            }
+            ServiceKind::Keyboard => {
+                self.keyboard_matches.borrow_mut().clear();
+                self.keyboard_owner.replace(owner.clone());
+                self.update(|s| {
+                    s.keyboard = if have {
+                        Availability::Loading
+                    } else {
+                        Availability::Unavailable("Keyboard service unavailable".into())
+                    }
+                });
+                if have && let Some(bus) = &self.session {
+                    let proxy = bus.proxy(&owner, KEYBOARD_PATH, KEYBOARD);
+                    for member in ["layoutChanged", "layoutsChanged"] {
+                        let handle = self.ev.handle();
+                        let source = owner.clone();
+                        match async_io::block_on(proxy.on_signal(member, move |_| {
+                            let source = source.clone();
+                            handle.post(move |_| {
+                                with_worker(|worker| {
+                                    if *worker.keyboard_owner.borrow() == source {
+                                        worker.refresh_keyboard();
+                                    }
+                                })
+                            });
+                        })) {
+                            Ok(slot) => self.keyboard_matches.borrow_mut().push(slot),
+                            Err(error) => {
+                                self.keyboard_matches.borrow_mut().clear();
+                                self.update(|s| {
+                                    s.keyboard = Availability::Unavailable(format!(
+                                        "Keyboard signal subscription: {error}"
+                                    ))
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    self.refresh_keyboard();
                 }
             }
             ServiceKind::Time => {
@@ -925,7 +995,9 @@ impl Worker {
             let m = &source.model;
             let v = if m.is_available() {
                 Availability::Ready(AppearanceState {
+                    owner: self.appearance_owner.borrow().clone(),
                     dark: m.dark_mode(),
+                    reduce_transparency: m.reduce_transparency(),
                     icon_theme: m.icon_theme(),
                     font_family: m.font_family(),
                 })
@@ -945,6 +1017,23 @@ impl Worker {
             };
             self.update(|s| s.timezone = v);
         }
+    }
+    fn refresh_keyboard(&self) {
+        let owner = self.keyboard_owner.borrow().clone();
+        let Some(bus) = &self.session else {
+            return;
+        };
+        if owner.is_empty() {
+            return;
+        }
+        let proxy = bus.proxy(&owner, KEYBOARD_PATH, KEYBOARD);
+        let result = async_io::block_on(read_keyboard(&proxy, owner));
+        self.update(|s| {
+            s.keyboard = match result {
+                Ok(data) => Availability::Ready(data),
+                Err(error) => Availability::Unavailable(error),
+            }
+        });
     }
     fn refresh_brightness(&self) {
         let owner = self.bright_owner.borrow().clone();
@@ -1086,6 +1175,62 @@ impl Worker {
                     device.disconnect_from_device();
                 }
                 Ok(())
+            })(),
+            Command::KeyboardLayout { owner, layout } => (|| {
+                if owner != *self.keyboard_owner.borrow()
+                    || !matches!(&self.state.borrow().keyboard,Availability::Ready(k) if k.owner==owner && k.layouts.contains(&layout))
+                {
+                    return Err("Keyboard layout or owner changed".into());
+                }
+                let bus = self.session.as_ref().ok_or("Session bus unavailable")?;
+                let daemon = bus.proxy(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                );
+                let live: String = async_io::block_on(daemon.call("GetNameOwner", &(KEYBOARD,)))
+                    .map_err(|e| e.to_string())?;
+                if live != owner {
+                    return Err("Keyboard owner changed".into());
+                }
+                let proxy = bus.proxy(&owner, KEYBOARD_PATH, KEYBOARD);
+                // setLayout also accepts new entries in the source service.
+                // The panel may only choose an already configured current member.
+                let current = async_io::block_on(read_keyboard(&proxy, owner))?;
+                if !current.layouts.contains(&layout) {
+                    return Err("Keyboard layout no longer configured".into());
+                }
+                let ok: bool = async_io::block_on(proxy.call("setLayout", &(layout.as_str(),)))
+                    .map_err(|e| e.to_string())?;
+                if !ok {
+                    return Err("Keyboard service rejected layout".into());
+                }
+                self.refresh_keyboard();
+                Ok(())
+            })(),
+            Command::DarkMode { owner, dark } => (|| {
+                if !appearance_owner_current(
+                    &self.state.borrow().appearance,
+                    &self.appearance_owner.borrow(),
+                    &owner,
+                ) {
+                    return Err("Appearance owner changed".into());
+                }
+                let bus = self.session.as_ref().ok_or("Session bus unavailable")?;
+                let daemon = bus.proxy(
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                );
+                let live: String = async_io::block_on(daemon.call("GetNameOwner", &(CORE,)))
+                    .map_err(|e| e.to_string())?;
+                if live != owner {
+                    return Err("Appearance owner changed".into());
+                }
+                // Preserve Framework's setDarkMode wire contract, but address
+                // the verified unique owner rather than a recycled service.
+                // No optimistic UI mutation: its model's signal remains authoritative.
+                async_io::block_on(send_dark_mode(bus, &owner, dark)).map_err(|e| e.to_string())
             })(),
             Command::PowerProfile { owner, profile } => (|| {
                 if owner != *self.power_owner.borrow()
@@ -1233,6 +1378,51 @@ fn apply_brightness_signal(
     }
 }
 
+async fn read_keyboard(
+    proxy: &lawn_toolkit::base::dbus::Proxy,
+    owner: String,
+) -> Result<KeyboardLayout, String> {
+    let properties = proxy.get_all().await.map_err(|e| e.to_string())?;
+    let current: String =
+        get(properties.get("layout")).ok_or("Keyboard active layout unavailable")?;
+    let layouts: Vec<String> =
+        get(properties.get("layouts")).ok_or("Keyboard layouts unavailable")?;
+    if layouts.len() > 128
+        || layouts
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control))
+        || !layouts.contains(&current)
+    {
+        return Err("Keyboard supplied an invalid layout snapshot".into());
+    }
+    Ok(KeyboardLayout {
+        owner,
+        current,
+        layouts,
+    })
+}
+fn appearance_owner_current(
+    value: &Availability<AppearanceState>,
+    tracked: &str,
+    requested: &str,
+) -> bool {
+    !tracked.is_empty()
+        && requested == tracked
+        && matches!(value,Availability::Ready(state) if state.owner==requested)
+}
+async fn send_dark_mode(
+    bus: &Connection,
+    owner: &str,
+    dark: bool,
+) -> lawn_toolkit::base::dbus::Reply<()> {
+    let proxy = bus.proxy(
+        owner,
+        lawn_clients::appearance::PATH,
+        lawn_clients::appearance::INTERFACE,
+    );
+    proxy.send("setDarkMode", &(dark,)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1270,6 +1460,124 @@ mod tests {
         assert!(matches!(&s,Availability::Ready(b) if b.displays[0].percent==40));
         apply_brightness_signal(&mut s, ":1.2", "card0-eDP-1", 55);
         assert!(matches!(&s,Availability::Ready(b) if b.displays[0].percent==55));
+    }
+    #[test]
+    fn dark_mode_owner_must_match_current_authoritative_snapshot() {
+        let ready = Availability::Ready(AppearanceState {
+            owner: ":1.2".into(),
+            dark: false,
+            reduce_transparency: false,
+            icon_theme: String::new(),
+            font_family: String::new(),
+        });
+        assert!(appearance_owner_current(&ready, ":1.2", ":1.2"));
+        assert!(!appearance_owner_current(&ready, ":1.3", ":1.2"));
+        assert!(!appearance_owner_current(&ready, ":1.2", ":1.3"));
+        assert!(!appearance_owner_current(
+            &Availability::Loading,
+            ":1.2",
+            ":1.2"
+        ));
+    }
+    struct FakeAppearance(std::sync::Arc<std::sync::atomic::AtomicBool>);
+    #[zbus::interface(name = "org.cutefish.Services.Appearance")]
+    impl FakeAppearance {
+        #[zbus(name = "setDarkMode")]
+        fn set_dark_mode(&self, dark: bool) {
+            self.0.store(dark, Ordering::Release);
+        }
+    }
+    #[test]
+    fn actual_dark_mode_wire_targets_unique_memory_peer() {
+        async_io::block_on(async {
+            let (a, b) = zbus::connection::socket::Channel::pair();
+            let guid = zbus::Guid::generate();
+            let dark = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let _server = zbus::connection::Builder::authenticated_socket(a, guid.clone())
+                .unwrap()
+                .p2p()
+                .unique_name(":1.2")
+                .unwrap()
+                .serve_at(lawn_clients::appearance::PATH, FakeAppearance(dark.clone()))
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let client = zbus::connection::Builder::authenticated_socket(b, guid)
+                .unwrap()
+                .p2p()
+                .unique_name(":1.3")
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let bus = Connection::from_native(client);
+            send_dark_mode(&bus, ":1.2", true).await.unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !dark.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < end);
+                async_io::Timer::after(std::time::Duration::from_millis(1)).await;
+            }
+        });
+    }
+    struct FakeKeyboard(std::sync::Mutex<String>);
+    #[zbus::interface(name = "org.cutefish.Keyboard1")]
+    impl FakeKeyboard {
+        #[zbus(property, name = "layout")]
+        fn layout(&self) -> String {
+            self.0.lock().unwrap().clone()
+        }
+        #[zbus(property, name = "layouts")]
+        fn layouts(&self) -> Vec<String> {
+            vec!["us".into(), "ru".into()]
+        }
+        #[zbus(name = "setLayout")]
+        fn set_layout(&self, layout: String) -> bool {
+            if !self.layouts().contains(&layout) {
+                return false;
+            }
+            *self.0.lock().unwrap() = layout;
+            true
+        }
+    }
+    #[test]
+    fn actual_keyboard_snapshot_and_selection_wire() {
+        async_io::block_on(async {
+            let (a, b) = zbus::connection::socket::Channel::pair();
+            let guid = zbus::Guid::generate();
+            let _server = zbus::connection::Builder::authenticated_socket(a, guid.clone())
+                .unwrap()
+                .p2p()
+                .unique_name(":1.2")
+                .unwrap()
+                .serve_at(
+                    KEYBOARD_PATH,
+                    FakeKeyboard(std::sync::Mutex::new("us".into())),
+                )
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let client = zbus::connection::Builder::authenticated_socket(b, guid)
+                .unwrap()
+                .p2p()
+                .unique_name(":1.3")
+                .unwrap()
+                .build()
+                .await
+                .unwrap();
+            let bus = Connection::from_native(client);
+            let proxy = bus.proxy(":1.2", KEYBOARD_PATH, KEYBOARD);
+            let snap = read_keyboard(&proxy, ":1.2".into()).await.unwrap();
+            assert_eq!(snap.current, "us");
+            assert_eq!(snap.layouts, ["us", "ru"]);
+            let ok: bool = proxy.call("setLayout", &("ru",)).await.unwrap();
+            assert!(ok);
+            assert_eq!(
+                read_keyboard(&proxy, ":1.2".into()).await.unwrap().current,
+                "ru"
+            );
+        });
     }
     struct FakeBrightness(std::sync::atomic::AtomicI32);
     #[zbus::interface(name = "org.cutefish.Services.Brightness")]

@@ -21,6 +21,11 @@ pub const POPUP_GAP: f32 = 6.;
 pub fn status_width(content: f32) -> f32 {
     content + ITEM_PAD * 2.
 }
+/// Source StatusIcon retains its inter-child gap even when the keyboard
+/// layout glyph has zero width; its real label occupies content+6.
+pub fn keyboard_width(content: f32) -> f32 {
+    status_width(content) + CONTENT_GAP
+}
 pub fn clock_width(content: f32) -> f32 {
     content + ITEM_PAD + CLOCK_RIGHT_PAD
 }
@@ -229,6 +234,7 @@ mod tests {
         assert_eq!(status_width(ICON_SIZE), 40.);
         assert_eq!(status_width(BATTERY_WIDTH), 46.);
         assert_eq!(clock_width(10.), 40.);
+        assert_eq!(keyboard_width(17.), 47.);
         assert_eq!(40. - 2. * PLATE_INSET, 34.);
         assert_eq!(plate_inset_delta(34., 16., 1.), 0.);
         assert!((plate_inset_delta(34., 16., 1.5) - 1. / 3.).abs() < 1e-5);

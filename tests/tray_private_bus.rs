@@ -297,6 +297,7 @@ fn private_bus_registration_signals_activation_menu_and_owner_loss() {
             .send(Command::MenuEvent {
                 id: id.clone(),
                 item_id: 7,
+                generation: menu.generation,
             })
             .await
             .unwrap();
