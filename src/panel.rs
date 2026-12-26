@@ -583,10 +583,10 @@ impl Panel {
         let appearance = self.style(window, cx).appearance;
         let background = if appearance.opaque() {
             WindowBackgroundAppearance::Opaque
-        } else if matches!(appearance.fill, bar::Fill::Gradient(_)) || !appearance.blur_allowed {
-            WindowBackgroundAppearance::Transparent
         } else {
-            WindowBackgroundAppearance::Blurred
+            // Keep the compositor's fill/gradient, but never request blur for
+            // the panel layer itself. Separate popups keep their glass policy.
+            WindowBackgroundAppearance::Transparent
         };
         if self.window_background != background {
             self.window_background = background;
@@ -1247,8 +1247,6 @@ impl Panel {
         &self,
         mut root: Div,
         style: &StripStyle,
-        clock_checked: bool,
-        cx: &App,
     ) -> Div {
         let Some(session) = self.native_session.as_ref() else {
             return root;
@@ -1272,54 +1270,7 @@ impl Panel {
                 }
             }
         }
-        let mut selected = clock_checked.then(|| "clock".to_owned());
-        #[cfg(feature = "desktop")]
-        {
-            if self.user_menu.visible_handle().is_some() {
-                selected = Some("user".into());
-            }
-            if let Some(page) = self
-                .control_page
-                .filter(|_| self.controls.visible_handle().is_some())
-            {
-                selected = Some(
-                    match page {
-                        ControlPage::Sound => "volume",
-                        ControlPage::Bluetooth => "bluetooth",
-                        ControlPage::Network | ControlPage::Ethernet => "network",
-                        ControlPage::Battery => "battery",
-                        _ => "control",
-                    }
-                    .into(),
-                );
-            }
-            if self.keyboard_menu.visible_handle().is_some() {
-                selected = Some("keyboard".to_owned());
-            }
-            if let Some(intent) = self
-                .menu_open
-                .filter(|_| self.application_menu.visible_handle().is_some())
-            {
-                selected = Some(menu_key(intent.key.1));
-            }
-        }
-        #[cfg(feature = "tray")]
-        if let Some(id) = self
-            .active_tray
-            .as_ref()
-            .filter(|_| self.tray_menu.visible_handle().is_some())
-        {
-            selected = Some(tray_key(id));
-        }
-        #[cfg(feature = "desktop")]
-        let battery_labeled = self.state.read(cx).snapshot.bar.battery_percentage;
-        #[cfg(not(feature = "desktop"))]
-        let battery_labeled = {
-            let _ = cx;
-            false
-        };
         let geometry = self.geometry.clone();
-        let style = style.clone();
         let active = self.native_active;
         root.overflow_hidden().child(
             canvas(
@@ -1334,25 +1285,10 @@ impl Panel {
                     } else {
                         None
                     });
-                    let blur =
-                        if !active || !style.appearance.blur_allowed || style.appearance.opaque() {
-                            NativeLayerBlur::Disabled
-                        } else if matches!(style.appearance.fill, bar::Fill::Gradient(_)) {
-                            selected
-                                .as_ref()
-                                .and_then(|key| {
-                                    geometry
-                                        .bounds_for_popup(key)
-                                        .map(|b| selected_blur(b, key, &style, battery_labeled))
-                                })
-                                .unwrap_or(NativeLayerBlur::Disabled)
-                        } else {
-                            NativeLayerBlur::Default
-                        };
                     let weak = Rc::downgrade(&session);
                     cx.defer(move |_| {
                         if let Some(session) = weak.upgrade() {
-                            session.set_layer_blur(blur);
+                            session.set_layer_blur(NativeLayerBlur::Disabled);
                         }
                     });
                 },
@@ -1410,49 +1346,6 @@ fn native_area(bounds: Bounds<Pixels>) -> Option<StatusArea> {
         height,
     })
 }
-#[cfg(feature = "native-protocols")]
-fn selected_blur(
-    bounds: Bounds<Pixels>,
-    key: &str,
-    style: &StripStyle,
-    battery_labeled: bool,
-) -> NativeLayerBlur {
-    let dim = f32::from(bounds.size.width);
-    let (mut left, mut right, glyph) = if key == "user" {
-        (9., 3., Some(bar::ICON_SIZE))
-    } else if key == "clock" {
-        (3., 9., None)
-    } else if key == "battery" {
-        (3., 3., (!battery_labeled).then_some(bar::BATTERY_WIDTH))
-    } else if key.starts_with("tray:")
-        || ["volume", "bluetooth", "network", "control"].contains(&key)
-    {
-        (3., 3., Some(bar::ICON_SIZE))
-    } else {
-        (3., 3., None)
-    };
-    if let Some(glyph) = glyph {
-        let delta = bar::plate_inset_delta(dim - left - right, glyph, style.scale_factor);
-        left += delta;
-        right += delta;
-    }
-    let x = (f32::from(bounds.origin.x) + left).ceil() as i32;
-    let y = (f32::from(bounds.origin.y) + bar::PLATE_Y).ceil() as i32;
-    let width = (dim - left - right).floor() as i32;
-    let height = (f32::from(bounds.size.height) - 2. * bar::PLATE_Y).floor() as i32;
-    if width > 0 && height > 0 {
-        NativeLayerBlur::Region {
-            x,
-            y,
-            width,
-            height,
-            radius: style.small_radius.round().max(0.) as i32,
-        }
-    } else {
-        NativeLayerBlur::Disabled
-    }
-}
-
 impl Render for Panel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "desktop")]
@@ -1765,7 +1658,7 @@ impl Render for Panel {
         }
         let root = panel_strip::strip(&style, leading, trailing);
         #[cfg(feature = "native-protocols")]
-        let root = self.decorate_native(root, &style, clock_checked, cx);
+        let root = self.decorate_native(root, &style);
         root.id("panel-row").on_mouse_down(
             MouseButton::Left,
             cx.listener(|panel, _, w, cx| {

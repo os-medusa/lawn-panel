@@ -44,9 +44,9 @@ current output must be actually entered, unique and live; empty/revoked
 snapshots close popups and withdraw private content and notifications.
 
 - The source bar follows actual authorized fill/gradient, pure #000000
-  maximized state, and permitted blur. Gradient blur is limited to the
-  selected rounded entry geometry. Failed or unavailable effects use the
-  source fallback rather than a simulated blur.
+  maximized state, and a transparent or opaque panel layer without backdrop
+  blur. Selection plates retain their color and geometry; separate popup
+  glass effects remain unchanged.
 - The default grouped Control Center and its simple detail popups send the
   original rounded single-body glass material through the existing compositor
   effect protocol on the actual GPUI-owned popup. The body is transparent
