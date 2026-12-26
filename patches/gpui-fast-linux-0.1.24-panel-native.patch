@@ -93,7 +93,7 @@
          crate::fast::composition::wayland::forget_input_surfaces(&mut state, &closed_window);
          if let Some(window) = state.mouse_focused_window.take()
              && !window.ptr_eq(&closed_window)
-@@ -886,6 +904,314 @@
+@@ -886,6 +904,330 @@
      }
  }
  
@@ -246,6 +246,22 @@
 +
 +    pub fn is_layer(&self) -> bool {
 +        self.with_window(|window| window.layer_surface()).is_some()
++    }
++
++    /// Return the configured layer and its own typed surface on this window's
++    /// existing connection. This does not depend on a successful buffer
++    /// presentation, so a declarative role policy survives a buffer remap.
++    pub fn configured_layer(
++        &self,
++    ) -> Option<(zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, wl_surface::WlSurface)> {
++        self.with_window(|window| {
++            if !window.is_configured() {
++                return None;
++            }
++            let role = window.layer_surface()?;
++            let surface = window.surface();
++            (role.is_alive() && surface.is_alive()).then_some((role, surface))
++        })
 +    }
 +
 +    /// Get a typed native popup only if its actual GPUI parent chain reaches
@@ -408,7 +424,7 @@
  /// A connection to the Wayland compositor.
  ///
  /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
-@@ -905,6 +1231,7 @@
+@@ -905,6 +1247,7 @@
          }
  
          let mut state = self.0.borrow_mut();
@@ -416,7 +432,7 @@
          state.windows.clear();
  
          if let Some(wl_pointer) = &state.wl_pointer {
-@@ -1072,6 +1399,11 @@
+@@ -1072,6 +1415,11 @@
  
          let state = Rc::new(RefCell::new(WaylandClientState {
              serial_tracker: SerialTracker::new(),
@@ -428,7 +444,7 @@
              globals,
              gpu_context,
              compositor_gpu,
-@@ -1246,6 +1578,11 @@
+@@ -1246,6 +1594,11 @@
              "failed to register Wayland connection source",
          )?;
  
@@ -440,7 +456,7 @@
          Ok(client)
      }
  
-@@ -1978,6 +2315,9 @@
+@@ -1978,6 +2331,9 @@
          {
              let client = state.get_client();
              let mut state = client.borrow_mut();
@@ -450,7 +466,7 @@
              if capabilities.contains(wl_seat::Capability::Keyboard) {
                  let keyboard = seat.get_keyboard(qh, ());
  
-@@ -2445,6 +2785,10 @@
+@@ -2445,6 +2801,10 @@
                  surface_y,
                  ..
              } => {
@@ -461,7 +477,7 @@
                  let position = point(px(surface_x as f32), px(surface_y as f32));
                  let position = crate::fast::composition::wayland::pointer_position(
                      &mut state,
-@@ -2488,6 +2832,11 @@
+@@ -2488,6 +2848,11 @@
                  }
              }
              wl_pointer::Event::Leave { .. } => {
@@ -473,7 +489,7 @@
                  if let Some(focused_window) = state.mouse_focused_window.clone() {
                      let input = PlatformInput::MouseExited(MouseExitEvent {
                          position: state.mouse_location.unwrap(),
-@@ -2574,6 +2923,32 @@
+@@ -2574,6 +2939,32 @@
                          .mouse_focused_window
                          .as_ref()
                          .map(|window| window.surface());

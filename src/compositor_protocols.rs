@@ -16,6 +16,7 @@ use wayland_client::{
     protocol::{
         wl_callback::{self, WlCallback},
         wl_registry::{self, WlRegistry},
+        wl_surface::WlSurface,
     },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::ZwlrLayerSurfaceV1;
@@ -50,6 +51,7 @@ client_protocol!(
     appearance_wire,
     "protocols/cutefish-panel-appearance-v1.xml"
 );
+client_protocol!(overview_wire, "protocols/lawn-layer-overview-v1.xml");
 #[allow(
     dead_code,
     non_upper_case_globals,
@@ -76,6 +78,7 @@ mod status_wire {
 
 use appearance_wire::cutefish_panel_appearance_v1 as appearance;
 use menu_wire::cutefish_global_menu_v1 as menu;
+use overview_wire::lawn_layer_overview_manager_v1 as overview;
 use status_wire::{lawn_status_host_manager_v1 as status_manager, lawn_status_host_v1 as status};
 
 #[cfg(all(feature = "native-protocols", feature = "desktop"))]
@@ -353,6 +356,8 @@ struct WireState {
     appearance_revision: Option<u64>,
     manager: Option<Binding<status_manager::LawnStatusHostManagerV1>>,
     host: Option<status::LawnStatusHostV1>,
+    overview: Option<Binding<overview::LawnLayerOverviewManagerV1>>,
+    overview_declared: Option<(ZwlrLayerSurfaceV1, WlSurface)>,
     status_build: Option<StatusSnapshot>,
     status_invalid: bool,
     rebind: Option<WlCallback>,
@@ -387,10 +392,44 @@ impl WireState {
         }
         self.clear_status();
     }
+    fn destroy_overview(&mut self) {
+        self.overview_declared = None;
+        if let Some(binding) = self.overview.take() {
+            binding.proxy.destroy();
+        }
+    }
+
+    // Not a mapped-output or appearance authorization operation. This is
+    // the policy of the real owned layer role and remains in force if the
+    // role temporarily has no buffer. A new manager/role needs one request.
+    fn declare_overview(&mut self, configured: Option<(ZwlrLayerSurfaceV1, WlSurface)>) {
+        let Some((role, surface)) = configured else {
+            return;
+        };
+        let Some(binding) = &self.overview else {
+            return;
+        };
+        if !role.is_alive() || !surface.is_alive() || !binding.proxy.is_alive() {
+            return;
+        }
+        if self
+            .overview_declared
+            .as_ref()
+            .is_some_and(|(old_role, old_surface)| old_role == &role && old_surface == &surface)
+        {
+            return;
+        }
+        binding
+            .proxy
+            .set_behavior(&surface, overview::Behavior::Hide);
+        self.overview_declared = Some((role, surface));
+    }
+
     fn retire(&mut self) {
         #[cfg(all(feature = "native-protocols", feature = "desktop"))]
         self.glass.retire();
         self.destroy_host();
+        self.destroy_overview();
         if let Some(binding) = self.manager.take() {
             binding.proxy.destroy();
         }
@@ -436,6 +475,12 @@ impl Dispatch<WlRegistry, ()> for WireState {
                         proxy: registry.bind(name, 1, qh, ()),
                     });
                 }
+                "lawn_layer_overview_manager_v1" if state.overview.is_none() => {
+                    state.overview = Some(Binding {
+                        name,
+                        proxy: registry.bind(name, 1, qh, ()),
+                    });
+                }
                 "lawn_status_host_manager_v1" if state.manager.is_none() => {
                     state.manager = Some(Binding {
                         name,
@@ -458,6 +503,9 @@ impl Dispatch<WlRegistry, ()> for WireState {
                     state.appearance.take().unwrap().proxy.destroy();
                     state.clear_appearance();
                 }
+                if state.overview.as_ref().is_some_and(|b| b.name == name) {
+                    state.destroy_overview();
+                }
                 if state.manager.as_ref().is_some_and(|b| b.name == name) {
                     state.destroy_host();
                     state.manager.take().unwrap().proxy.destroy();
@@ -468,6 +516,7 @@ impl Dispatch<WlRegistry, ()> for WireState {
     }
 }
 
+wayland_client::delegate_noop!(WireState: ignore overview::LawnLayerOverviewManagerV1);
 #[cfg(all(feature = "native-protocols", feature = "desktop"))]
 wayland_client::delegate_noop!(WireState: ignore Blur);
 
@@ -1076,6 +1125,7 @@ mod native {
                     if !native.is_alive() || !wire.dispatch_pending() {
                         return false;
                     }
+                    wire.state.declare_overview(native.configured_layer());
                     wire.update_layer(native.presented_layer().map(|layer| {
                         (
                             layer.role,

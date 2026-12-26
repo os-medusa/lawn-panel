@@ -23,6 +23,13 @@ read loop, blocking registry roundtrip or invented pointer serial.
   successful matching presentation. No stale geometry promotion after a draw
   failure or output leave. The compositor packs and routes real item
   surfaces; the panel draws only its own highlight plates and measured slot.
+- `lawn_layer_overview_manager_v1`: optional declarative overview policy.
+  The Panel opts into hide on its own configured layer-shell role, once per
+  manager and role. The GPUI-owned native connection supplies the exact typed
+  surface, not a guessed object ID. There is no extra socket, timer, render
+  loop, appearance dependency or registry roundtrip. The compositor owns
+  visibility and restoration; a missing global leaves previous behavior
+  unchanged, and a replacement manager or layer gets a fresh declaration.
 - `cutefish_surface_blur_v1`: the exact pinned Toolkit schema, using the
   existing guest queue. For the default Control Center and ordinary detail
   panels, the actual configured transparent native popup must descend from
