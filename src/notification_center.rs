@@ -6,8 +6,8 @@
 use crate::pointer_popup::{PointerPopup, anchored_options};
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBackgroundAppearance,
-    WindowKind, div, point, px, rgb, rgba,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    WindowBackgroundAppearance, WindowKind, div, point, px, rgb, rgba,
 };
 use lawn_panel::{
     Palette,
@@ -292,6 +292,7 @@ struct CenterView {
     hovered: Option<(u32, u64)>,
     detail: std::collections::HashSet<(u32, u64)>,
     last_minute: u64,
+    scroll: ScrollHandle,
     _subscription: Subscription,
 }
 impl CenterView {
@@ -326,6 +327,7 @@ impl CenterView {
             hovered: None,
             detail: Default::default(),
             last_minute: minute(SystemTime::now()),
+            scroll: ScrollHandle::new(),
             _subscription: subscription,
         }
     }
@@ -657,6 +659,7 @@ impl Render for CenterView {
                 .justify_between()
                 .items_center()
                 .h(px(28.))
+                .flex_none()
                 .child(
                     div()
                         .rounded(px(14.))
@@ -709,6 +712,7 @@ impl Render for CenterView {
         }
         let mut list = div()
             .id("notification-list")
+            .track_scroll(&self.scroll)
             .flex_1()
             .min_h(px(0.))
             .overflow_y_scroll()
@@ -762,7 +766,7 @@ impl Render for CenterView {
             }
             list = list.child(group);
         }
-        root.child(list)
+        root.child(list.child(div().h(px(MARGIN)).flex_none()))
     }
 }
 
@@ -803,6 +807,54 @@ mod tests {
         assert!(safe_icon("org.example.App"));
         for invalid in ["", "..", "/tmp/icon", "file://image", "a/b", "../abc"] {
             assert!(!safe_icon(invalid));
+        }
+    }
+}
+
+#[cfg(all(test, feature = "visual-capture"))]
+mod popup_layout_tests {
+    use super::*;
+    use crate::pointer_popup::layout_test_helpers;
+    use gpui::size;
+
+    #[test]
+    fn constrained_notifications_reach_last_real_card() {
+        for scale in [1., 1.5, 2.] {
+            let mut app = layout_test_helpers::context();
+            let handle = app
+                .open_window(size(px(WIDTH), px(200.)), |_, cx| {
+                    let live = cx.new(|_| Live {
+                        snapshot: Snapshot {
+                            entries: (1..=8)
+                                .map(|i| Notice {
+                                    id: i,
+                                    generation: i as u64,
+                                    app: format!("Private fixture {i}"),
+                                    app_icon: String::new(),
+                                    summary: format!("Notification {i}"),
+                                    body: "Actual notification layout test body".into(),
+                                    actions: vec![],
+                                    live: false,
+                                    received: UNIX_EPOCH,
+                                    owner: format!(":1.{i}"),
+                                })
+                                .collect(),
+                            unavailable: None,
+                        },
+                        allowed: false,
+                        service: Notifications::start(false),
+                        _task: Task::ready(()),
+                    });
+                    cx.new(|cx| CenterView::new(live, Rc::new(Cell::new(Palette::Light)), cx))
+                })
+                .unwrap();
+            layout_test_helpers::scroll_to_bottom(
+                &mut app,
+                handle,
+                scale,
+                point(px(202.), px(130.)),
+                |view| view.scroll.clone(),
+            );
         }
     }
 }

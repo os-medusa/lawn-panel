@@ -10,7 +10,7 @@
 //! operations, advertise secure lock readiness, or bind an action to the
 //! currently active native seat and transition epoch. An existing D-Bus name
 //! is not proof of that authority. Only ordinary Settings launches are allowed.
-use gpui::{Context, Render, Rgba, Role, Window, div, prelude::*, px, size};
+use gpui::{Context, Render, Rgba, Role, ScrollHandle, Window, div, prelude::*, px, size};
 use lawn_panel::{
     Palette,
     settings::{self, Page},
@@ -83,6 +83,7 @@ pub struct SessionMenuView {
     palette: Palette,
     native: bool,
     error: Option<String>,
+    scroll: ScrollHandle,
 }
 impl SessionMenuView {
     pub fn new(palette: Palette, native: bool) -> Self {
@@ -90,6 +91,7 @@ impl SessionMenuView {
             palette,
             native,
             error: None,
+            scroll: ScrollHandle::new(),
         }
     }
     pub fn set_palette(&mut self, palette: Palette, cx: &mut Context<Self>) {
@@ -116,7 +118,11 @@ impl SessionMenuView {
                 self.error = Some(error.to_string());
                 window.resize(size(
                     px(SESSION_MENU_WIDTH),
-                    px(session_menu_height(self.native) + ERROR_HEIGHT),
+                    px(crate::pointer_popup::fit_popup_height(
+                        window,
+                        cx,
+                        session_menu_height(self.native) + ERROR_HEIGHT,
+                    )),
                 ));
                 cx.notify();
             }
@@ -155,6 +161,7 @@ impl Render for SessionMenuView {
         if !theme.font_family.is_empty() {
             root = root.font_family(theme.font_family.clone());
         }
+        let mut list = div().w_full().flex().flex_col().flex_none();
         for (index, entry) in entries(self.native).iter().copied().enumerate() {
             let (label, action, reason) = match entry {
                 Entry::Settings(label, action) if available => (label, Some(action), None),
@@ -165,7 +172,7 @@ impl Render for SessionMenuView {
                     Some("Unavailable: no trusted session-action service"),
                 ),
                 Entry::Separator => {
-                    root = root.child(
+                    list = list.child(
                         div()
                             .h(px(SEPARATOR_HEIGHT))
                             .flex_none()
@@ -205,21 +212,27 @@ impl Render for SessionMenuView {
                         menu.launch(action, window, cx);
                     }));
             }
-            root = root.child(row);
+            list = list.child(row);
         }
         if let Some(error) = &self.error {
-            root = root.child(
+            list = list.child(
                 div()
-                    .h(px(ERROR_HEIGHT))
+                    .min_h(px(ERROR_HEIGHT))
                     .flex_none()
-                    .overflow_hidden()
                     .px(px(ROW_PADDING + LABEL_PADDING))
                     .text_size(px(11.))
                     .text_color(ink)
                     .child(error.clone()),
             );
         }
-        root
+        root.overflow_hidden().child(
+            div()
+                .id("session-menu-scroll")
+                .size_full()
+                .track_scroll(&self.scroll)
+                .overflow_y_scroll()
+                .child(list),
+        )
     }
 }
 
@@ -274,5 +287,31 @@ mod tests {
                 .iter()
                 .all(|entry| matches!(entry, Entry::Settings(..)))
         );
+    }
+}
+
+#[cfg(all(test, feature = "visual-capture"))]
+mod popup_layout_tests {
+    use super::*;
+    use crate::pointer_popup::layout_test_helpers;
+    use gpui::{AppContext, point};
+
+    #[test]
+    fn constrained_account_menu_all_rows_reachable() {
+        for scale in [1., 1.5, 2.] {
+            let mut app = layout_test_helpers::context();
+            let handle = app
+                .open_window(size(px(SESSION_MENU_WIDTH), px(100.)), |_, cx| {
+                    cx.new(|_| SessionMenuView::new(Palette::Light, true))
+                })
+                .unwrap();
+            layout_test_helpers::scroll_to_bottom(
+                &mut app,
+                handle,
+                scale,
+                point(px(84.), px(50.)),
+                |view| view.scroll.clone(),
+            );
+        }
     }
 }

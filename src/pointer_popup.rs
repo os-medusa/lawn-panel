@@ -22,6 +22,23 @@ pub struct PointerPopup {
     _release: Subscription,
 }
 
+/// Available vertical space below the top panel in the actual display's
+/// visible workarea. The Wayland positioner can further constrain a popup on
+/// an ordinary desktop; no guessed global window coordinate is used.
+pub fn fit_popup_height(window: &Window, cx: &App, preferred: f32) -> f32 {
+    let gap = lawn_panel::bar::POPUP_GAP;
+    let room = window.display(cx).map(|display| {
+        let full = display.bounds();
+        let visible = display.visible_bounds();
+        let top = (visible.origin.y - full.origin.y).as_f32().max(0.);
+        let bottom = (top + visible.size.height.as_f32()).min(full.size.height.as_f32());
+        (bottom - top.max(lawn_panel::HEIGHT as f32 + gap) - gap)
+            .floor()
+            .max(1.)
+    });
+    preferred.ceil().max(1.).min(room.unwrap_or(f32::MAX))
+}
+
 pub fn anchored_options(
     window: &Window,
     right_edge: Pixels,
@@ -46,7 +63,8 @@ pub fn anchored_options(
             anchor: PopupAnchor::BottomRight,
             gravity: PopupGravity::BottomLeft,
             constraint_adjustment: PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::FLIP_Y,
+                | PopupConstraintAdjustment::FLIP_Y
+                | PopupConstraintAdjustment::RESIZE_Y,
             offset: point(px(0.), px(lawn_panel::bar::POPUP_GAP)),
             grab: false,
         }),
@@ -542,5 +560,73 @@ mod tests {
         });
         app.run_until_parked();
         app.update(|cx| assert!(cx.windows().is_empty()));
+    }
+}
+
+#[cfg(all(test, feature = "visual-capture"))]
+pub(crate) mod layout_test_helpers {
+    use gpui::{
+        App, HeadlessAppContext, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent,
+        ScrollHandle, ScrollSource, TouchPhase, WindowHandle, point, px,
+    };
+    use lawn_toolkit::ui::theme::Theme;
+    use std::sync::Arc;
+
+    pub fn context() -> HeadlessAppContext {
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        app.update(|app: &mut App| {
+            lawn_toolkit::ui::init(app);
+            let mut theme = Theme::light();
+            theme.font_family = "Noto Sans".into();
+            Theme::set_current(theme, app);
+        });
+        app
+    }
+
+    pub fn scroll_to_bottom<V: Render + 'static>(
+        app: &mut HeadlessAppContext,
+        handle: WindowHandle<V>,
+        scale: f32,
+        position: Point<Pixels>,
+        scroll: impl Fn(&V) -> ScrollHandle,
+    ) {
+        app.simulate_window_scale_factor_change(handle.into(), scale);
+        app.run_until_parked();
+        app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        let scroll = app.update(|app| handle.update(app, |v, _, _| scroll(v)).unwrap());
+        let max = scroll.max_offset().y;
+        assert!(
+            max > px(0.),
+            "test uses an actually overflowed content region"
+        );
+        app.update_window(handle.into(), |_, w, cx| {
+            w.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Pixels(point(px(0.), -max - px(100.))),
+                    modifiers: Default::default(),
+                    touch_phase: TouchPhase::Moved,
+                    source: ScrollSource::Pointer,
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        app.run_until_parked();
+        app.update_window(handle.into(), |_, w, cx| w.draw(cx).clear(cx))
+            .unwrap();
+        assert!(
+            (scroll.offset().y + scroll.max_offset().y).abs() <= px(1.),
+            "actual scrolling did not reach bottom: {:?} {:?}",
+            scroll.offset(),
+            scroll.max_offset()
+        );
+        let pixels = app.capture_screenshot(handle.into()).unwrap();
+        assert!(pixels.pixels().any(|pixel| pixel.0[3] != 0));
     }
 }

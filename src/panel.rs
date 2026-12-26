@@ -676,7 +676,11 @@ impl Panel {
         self.pending_control = None;
         let state = self.state.clone();
         let palette = self.palette(cx);
-        let height = page.recommended_height(&state.read(cx).snapshot);
+        let height = crate::pointer_popup::fit_popup_height(
+            window,
+            cx,
+            page.recommended_height(&state.read(cx).snapshot),
+        );
         #[cfg(feature = "native-protocols")]
         let actions = self
             .native_session
@@ -721,7 +725,7 @@ impl Panel {
             window,
             self.geometry.left("user", window),
             SESSION_MENU_WIDTH,
-            session_menu_height(authorized),
+            crate::pointer_popup::fit_popup_height(window, cx, session_menu_height(authorized)),
         );
         self.user_menu.toggle(opts, cx, move |_, cx| {
             cx.new(|_| SessionMenuView::new(palette, authorized))
@@ -846,7 +850,7 @@ impl Panel {
             window,
             self.geometry.left("keyboard", window),
             keyboard_menu::WIDTH,
-            keyboard_menu::height(count),
+            crate::pointer_popup::fit_popup_height(window, cx, keyboard_menu::height(count)),
         );
         let state = self.state.clone();
         let palette = self.palette(cx);

@@ -194,7 +194,7 @@ fn menu_size(entries: Option<&[MenuEntry]>, window: &Window, cx: &App) -> (f32, 
     if let Some(display) = window.display(cx) {
         let bounds = display.bounds();
         width = width.min((f32::from(bounds.size.width) - 2. * SCREEN_MARGIN).max(1.));
-        height = height.min((f32::from(bounds.size.height) - 2. * SCREEN_MARGIN).max(1.));
+        height = crate::pointer_popup::fit_popup_height(window, cx, height);
     }
     (width.ceil(), height.ceil())
 }
@@ -223,6 +223,7 @@ pub struct TrayMenuView {
     desired: Option<i32>,
     opened: Option<i32>,
     hovered: Option<i32>,
+    requested_size: Option<(f32, f32)>,
     row_bounds: Rc<RefCell<BTreeMap<i32, Bounds<Pixels>>>>,
     _observe: Subscription,
     _release: Subscription,
@@ -296,6 +297,7 @@ impl TrayMenuView {
             desired: None,
             opened: None,
             hovered: None,
+            requested_size: None,
             row_bounds: Rc::new(RefCell::new(BTreeMap::new())),
             _observe: observe,
             _release: release,
@@ -431,7 +433,8 @@ impl TrayMenuView {
             popup.offset = point(px(0.), px(0.));
             popup.constraint_adjustment = PopupConstraintAdjustment::FLIP_X
                 | PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::SLIDE_Y;
+                | PopupConstraintAdjustment::SLIDE_Y
+                | PopupConstraintAdjustment::RESIZE_Y;
         }
         let mut path = self.path.clone();
         path.push(id);
@@ -674,7 +677,11 @@ impl Render for TrayMenuView {
         let menu = self.chain.borrow().snapshot.clone();
         let branch = menu.as_ref().and_then(|m| branch(m, &self.path));
         let (w, h) = menu_size(branch, window, cx);
-        if window.viewport_size() != size(px(w), px(h)) {
+        if self.requested_size.replace((w, h)) != Some((w, h))
+            && window.viewport_size() != size(px(w), px(h))
+        {
+            // A compositor may configure a smaller available extent. Scroll
+            // that viewport rather than re-requesting the same size each frame.
             cx.defer_in(window, move |_, window, _| {
                 window.resize(size(px(w), px(h)))
             });

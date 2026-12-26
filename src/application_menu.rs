@@ -259,7 +259,7 @@ pub fn popup_size(snapshot: &MenuSnapshot, root: i32, window: &Window, cx: &App)
     if let Some(display) = window.display(cx) {
         let bounds = display.bounds();
         width = width.min((f32::from(bounds.size.width) - 2. * SCREEN_MARGIN).max(1.));
-        height = height.min((f32::from(bounds.size.height) - 2. * SCREEN_MARGIN).max(1.));
+        height = crate::pointer_popup::fit_popup_height(window, cx, height);
     }
     (width.ceil(), height.ceil())
 }
@@ -520,7 +520,8 @@ impl ApplicationMenuView {
             popup.offset = point(px(0.), px(0.));
             popup.constraint_adjustment = PopupConstraintAdjustment::FLIP_X
                 | PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::SLIDE_Y;
+                | PopupConstraintAdjustment::SLIDE_Y
+                | PopupConstraintAdjustment::RESIZE_Y;
         }
         let lease = Rc::new(Cell::new(true));
         self.opened_child = Some((id, lease.clone()));

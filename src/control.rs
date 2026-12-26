@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Pointer-only upper-panel controls, backed by shared Framework snapshots.
+use crate::pointer_popup::fit_popup_height;
 use crate::symbols::{
     Network as NetworkSymbol, PowerProfile, Symbol, Volume, control_glyph,
     control_glyph_with_polarity,
@@ -8,8 +9,8 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, Bounds, BoxShadow, Context, DispatchPhase, Div, Entity, FontWeight,
     HitboxBehavior, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, canvas, div, fill, point, px, rgb, rgba, size,
+    MouseUpEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, canvas, div, fill, point, px, rgb, rgba, size,
 };
 #[cfg(feature = "native-protocols")]
 use lawn_panel::compositor_protocols::{PanelActions, PopupGlassSpec};
@@ -583,6 +584,7 @@ pub struct QuickSettings {
     root_page: ControlPage,
     page: ControlPage,
     requested_size: Option<(f32, f32)>,
+    scroll: ScrollHandle,
     drag: Option<LevelDrag>,
     settings_available: bool,
     error: Option<String>,
@@ -607,6 +609,7 @@ impl QuickSettings {
             root_page: page,
             page,
             requested_size: None,
+            scroll: ScrollHandle::new(),
             drag: None,
             settings_available: settings::installed(),
             error: None,
@@ -674,20 +677,18 @@ impl QuickSettings {
             window.release_pointer();
         }
         self.page = page;
-        self.request_size(window, cx);
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.requested_size = None;
+        let preferred = page.recommended_height(&self.state.read(cx).snapshot);
+        self.request_size(preferred, window, cx);
         cx.notify();
     }
-    fn request_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = &self.state.read(cx).snapshot;
+    fn request_size(&mut self, preferred: f32, window: &mut Window, cx: &mut Context<Self>) {
         let width = self.root_page.width();
-        let room = window
-            .display(cx)
-            .map(|d| (f32::from(d.bounds().size.height) - 32. - 12.).max(90.))
-            .unwrap_or(560.);
-        let height = self.page.recommended_height(state).min(room);
+        let height = fit_popup_height(window, cx, preferred);
         let requested = (width, height);
-        // xdg_popup.reposition is asynchronous: issue one new request per
-        // actual content change, not one per frame waiting for configure.
+        // xdg_popup.reposition is asynchronous. Request only when measured
+        // content/available output room changes, not while waiting for configure.
         if self.requested_size.replace(requested) != Some(requested)
             && window.viewport_size() != size(px(width), px(height))
         {
@@ -1898,8 +1899,12 @@ fn unavailable<T>(state: &Availability<T>) -> String {
 }
 impl Render for QuickSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.request_size(window, cx);
         let state = self.state.read(cx).snapshot.clone();
+        if self.requested_size.is_none() {
+            // The first positioner must have a size before layout exists.
+            // It is only a seed; actual font/row geometry determines final height.
+            self.request_size(self.page.recommended_height(&state), window, cx);
+        }
         if self
             .drag
             .as_ref()
@@ -1915,10 +1920,71 @@ impl Render for QuickSettings {
         } else {
             self.detail(&state, style, cx)
         };
+        let padding = if overview {
+            OVERVIEW_GAP
+        } else {
+            CONTENT_PADDING
+        };
+        let page = self.page;
+        let requested = self.requested_size;
+        let width = self.root_page.width();
+        let handle = window.window_handle().downcast::<Self>();
+        let error = self
+            .error
+            .clone()
+            .or(state.error.clone())
+            .filter(|s| !s.is_empty());
+        // Make the full content an intrinsically sized item of the scrolling
+        // viewport, including any real error. Never squeeze fixed rows just
+        // to satisfy the initial positioner's height estimate.
+        let content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .child(content.flex_none())
+            .children(error.map(|error| {
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(style.secondary))
+                    .child(error)
+            }));
+        // The actual GPUI child bounds include font metrics, wrapped text,
+        // gaps and all cards. Reposition outside the layout/entity lease.
+        // A stale measurement from another page/model is discarded.
+        let measure =
+            move |bounds: Vec<Bounds<gpui::Pixels>>, window: &mut Window, cx: &mut App| {
+                let (Some(handle), Some(body)) = (handle, bounds.first()) else {
+                    return;
+                };
+                let desired = (f32::from(body.size.height) + 2. * padding).ceil();
+                if !desired.is_finite()
+                    || desired <= 0.
+                    || requested == Some((width, fit_popup_height(window, cx, desired)))
+                {
+                    return;
+                }
+                let state = state.clone();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |view, window, cx| {
+                        if view.page == page && view.state.read(cx).snapshot == state {
+                            view.request_size(desired, window, cx);
+                        }
+                    });
+                });
+            };
+        // GPUI's tracked-scroll parent already records its children's bounds;
+        // attach the separate measurement listener to an intrinsic child
+        // wrapper so both mechanisms work on the same real layout.
+        let content = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .on_children_prepainted(measure)
+            .child(content);
         // Transparent body only after the exact real native popup material
-        // request succeeds; never paint a second tint over compositor glass.
-        // Ordinary Wayland and unavailable/reduced transparency use the
-        // original opaque status surface colors.
+        // request succeeds; ordinary Wayland uses the source opaque fallback.
         div()
             .size_full()
             .rounded(px(PANEL_RADIUS))
@@ -1927,30 +1993,16 @@ impl Render for QuickSettings {
             .text_color(rgb(style.ink))
             .flex()
             .flex_col()
-            .p(px(if overview {
-                OVERVIEW_GAP
-            } else {
-                CONTENT_PADDING
-            }))
+            .p(px(padding))
             .when(!overview, |s| s.px(px(DETAIL_PADDING)))
             .child(
                 div()
                     .id("controls-scroll")
+                    .track_scroll(&self.scroll)
                     .flex_1()
+                    .min_h(px(0.))
                     .overflow_y_scroll()
                     .child(content),
-            )
-            .children(
-                self.error
-                    .clone()
-                    .or(state.error)
-                    .filter(|s| !s.is_empty())
-                    .map(|error| {
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(style.secondary))
-                            .child(error)
-                    }),
             )
     }
 }
@@ -2106,5 +2158,291 @@ mod visual_model_tests {
             a.serial = "12".into();
         }
         assert!(target.command(&state, 70).is_none());
+    }
+}
+
+#[cfg(all(test, feature = "visual-capture", not(feature = "tray")))]
+mod popup_layout_tests {
+    use super::*;
+    use gpui::{AppContext, HeadlessAppContext};
+    use lawn_panel::services::{
+        Audio, Battery, Bluetooth, BluetoothDevice, Brightness, DisplayBrightness, Network,
+        NetworkChoice, Power,
+    };
+    use lawn_toolkit::ui::theme::Theme;
+    use std::sync::Arc;
+
+    fn fixture(rows: usize) -> Snapshot {
+        Snapshot {
+            appearance: Availability::Ready(AppearanceState {
+                owner: ":1.10".into(),
+                dark: false,
+                reduce_transparency: true,
+                icon_theme: String::new(),
+                font_family: "Noto Sans".into(),
+            }),
+            network: Availability::Ready(Network {
+                owner: ":1.11".into(),
+                wifi: Some(true),
+                hardware_wifi: Some(true),
+                wired_available: true,
+                wired: true,
+                hotspot: false,
+                wireless_signal: Some(80),
+                active: vec![],
+                choices: (0..rows)
+                    .map(|i| NetworkChoice {
+                        key: format!("network-{i}"),
+                        name: format!("Wi-Fi network {i}"),
+                        signal: 75,
+                        profile: format!("/profile/{i}"),
+                        device: "/device".into(),
+                        access_point: format!("/access/{i}"),
+                        active: i == 0,
+                        can_activate: true,
+                    })
+                    .collect(),
+            }),
+            bluetooth: Availability::Ready(Bluetooth {
+                enabled: true,
+                connected: vec![],
+                paired: (0..rows)
+                    .map(|i| BluetoothDevice {
+                        path: format!("/device/{i}"),
+                        name: format!("Device {i}"),
+                        connected: i == 0,
+                        busy: false,
+                    })
+                    .collect(),
+                error: String::new(),
+            }),
+            brightness: Availability::Ready(Brightness {
+                owner: ":1.12".into(),
+                displays: vec![DisplayBrightness {
+                    id: "eDP-1".into(),
+                    percent: 50,
+                }],
+                unavailable: vec![],
+            }),
+            audio: Availability::Ready(Audio {
+                name: "Built-in Audio".into(),
+                percent: 52,
+                ..Default::default()
+            }),
+            battery: Availability::Ready(Battery {
+                percent: 70,
+                state: Some(2),
+                on_battery: Some(true),
+            }),
+            power: Availability::Ready(Power {
+                owner: ":1.13".into(),
+                active: "balanced".into(),
+                profiles: vec![
+                    "balanced".into(),
+                    "power-saver".into(),
+                    "performance".into(),
+                ],
+                degraded: String::new(),
+            }),
+            media: Availability::Ready(None),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn actual_control_popup_content_fits_uncapped_size() {
+        let mut failures = Vec::new();
+        for scale in [1., 1.5, 2.] {
+            for page in [
+                ControlPage::Overview,
+                ControlPage::Network,
+                ControlPage::Ethernet,
+                ControlPage::Bluetooth,
+                ControlPage::Sound,
+                ControlPage::Battery,
+                ControlPage::Brightness,
+            ] {
+                let snapshot = fixture(3);
+                let h = page.recommended_height(&snapshot);
+                let mut app = HeadlessAppContext::with_platform(
+                    gpui_platform::current_text_system(),
+                    Arc::new(()),
+                    gpui_platform::current_headless_renderer,
+                );
+                app.update(|app| {
+                    lawn_toolkit::ui::init(app);
+                    let mut theme = Theme::light();
+                    theme.font_family = "Noto Sans".into();
+                    Theme::set_current(theme, app);
+                });
+                let handle = app
+                    .open_window(size(px(page.width()), px(h)), move |_, app| {
+                        let state = app.new(|_| LiveState {
+                            snapshot,
+                            services: Services::visual_fixture(),
+                            _updates: Task::ready(()),
+                        });
+                        app.new(|cx| QuickSettings::for_page(state, Palette::Light, page, cx))
+                    })
+                    .unwrap();
+                app.simulate_window_scale_factor_change(handle.into(), scale);
+                for _ in 0..4 {
+                    app.run_until_parked();
+                    app.update_window(handle.into(), |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                }
+                app.run_until_parked();
+                let (viewport, bounds, item, max) = app.update(|app| {
+                    handle
+                        .update(app, |view, w, _| {
+                            (
+                                w.viewport_size(),
+                                view.scroll.bounds(),
+                                view.scroll.bounds_for_item(0),
+                                view.scroll.max_offset(),
+                            )
+                        })
+                        .unwrap()
+                });
+                eprintln!(
+                    "{page:?} @{scale}: requested {h}, viewport {viewport:?}, scroll {bounds:?}, content {item:?}, max {max:?}"
+                );
+                if f32::from(max.y).abs() > 0.01 {
+                    failures.push(format!("{page:?}@{scale}: overflow {:?}", max.y));
+                }
+                let actual = app.capture_screenshot(handle.into()).unwrap();
+                if let Some(dir) = std::env::var_os("LAWN_POPUP_LAYOUT_CAPTURES") {
+                    actual
+                        .save(std::path::PathBuf::from(dir).join(format!("{page:?}-{scale}.png")))
+                        .unwrap();
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "content clipped despite normal preferred size: {failures:?}"
+        );
+    }
+    #[test]
+    fn actual_constrained_list_scrolls_to_bottom_and_resizes_when_model_changes() {
+        use gpui::{PlatformInput, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase};
+        for scale in [1., 1.5, 2.] {
+            let mut app = HeadlessAppContext::with_platform(
+                gpui_platform::current_text_system(),
+                Arc::new(()),
+                gpui_platform::current_headless_renderer,
+            );
+            app.update(|app| {
+                lawn_toolkit::ui::init(app);
+                let mut theme = Theme::light();
+                theme.font_family = "Noto Sans".into();
+                Theme::set_current(theme, app);
+            });
+            let handle = app
+                .open_window(size(px(320.), px(560.)), |_, app| {
+                    let state = app.new(|_| LiveState {
+                        snapshot: fixture(20),
+                        services: Services::visual_fixture(),
+                        _updates: Task::ready(()),
+                    });
+                    app.new(|cx| {
+                        QuickSettings::for_page(state, Palette::Light, ControlPage::Network, cx)
+                    })
+                })
+                .unwrap();
+            app.simulate_window_scale_factor_change(handle.into(), scale);
+            let settle = |app: &mut HeadlessAppContext| {
+                for _ in 0..4 {
+                    app.run_until_parked();
+                    app.update_window(handle.into(), |_, w, cx| {
+                        w.draw(cx).clear(cx);
+                    })
+                    .unwrap();
+                }
+                app.run_until_parked();
+            };
+            settle(&mut app);
+            // Simulate a genuinely smaller compositor-configured drawable.
+            // The preferred content request remains unchanged: layout must
+            // respect the configured extent and expose all rows by scrolling.
+            app.update_window(handle.into(), |_, w, _| w.resize(size(px(320.), px(220.))))
+                .unwrap();
+            app.simulate_window_scale_factor_change(handle.into(), scale);
+            settle(&mut app);
+            let (viewport, max) = app.update(|app| {
+                handle
+                    .update(app, |v, w, _| (w.viewport_size(), v.scroll.max_offset().y))
+                    .unwrap()
+            });
+            assert_eq!(viewport.height, px(220.));
+            assert!(
+                max > px(400.),
+                "long list must actually scroll, max={max:?}"
+            );
+            app.update_window(handle.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(160.), px(120.)),
+                        delta: ScrollDelta::Pixels(point(px(0.), -max - px(100.))),
+                        modifiers: Default::default(),
+                        touch_phase: TouchPhase::Moved,
+                        source: ScrollSource::Pointer,
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            settle(&mut app);
+            let (offset, max) = app.update(|app| {
+                handle
+                    .update(app, |v, _, _| {
+                        (v.scroll.offset().y, v.scroll.max_offset().y)
+                    })
+                    .unwrap()
+            });
+            assert!(
+                (offset + max).abs() <= px(1.),
+                "scroll did not reach bottom: {offset:?} / {max:?}"
+            );
+            let actual = app.capture_screenshot(handle.into()).unwrap();
+            if let Some(dir) = std::env::var_os("LAWN_POPUP_LAYOUT_CAPTURES") {
+                actual
+                    .save(
+                        std::path::PathBuf::from(dir)
+                            .join(format!("Network-long-bottom-{scale}.png")),
+                    )
+                    .unwrap();
+            }
+            app.update(|app| {
+                handle
+                    .update(app, |view, _, cx| {
+                        view.state.update(cx, |state, cx| {
+                            state.snapshot = fixture(2);
+                            cx.notify();
+                        });
+                    })
+                    .unwrap()
+            });
+            settle(&mut app);
+            let (viewport, max, offset) = app.update(|app| {
+                handle
+                    .update(app, |v, w, _| {
+                        (
+                            w.viewport_size(),
+                            v.scroll.max_offset().y,
+                            v.scroll.offset().y,
+                        )
+                    })
+                    .unwrap()
+            });
+            assert!(
+                viewport.height < px(260.),
+                "model shrink did not resize: {viewport:?}"
+            );
+            assert_eq!(max, px(0.));
+            assert_eq!(offset, px(0.));
+        }
     }
 }

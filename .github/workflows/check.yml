@@ -63,6 +63,8 @@ jobs:
           test -n "$icd"
           headless=(env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS XDG_RUNTIME_DIR="$runtime" VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" EGL_PLATFORM=surfaceless)
           "${headless[@]}" cargo test --locked --no-default-features --features visual-capture --bin lawn-panel pointer_popup::tests -- --test-threads=1
+          "${headless[@]}" cargo test --locked --no-default-features --features visual-capture --bin lawn-panel popup_layout_tests -- --test-threads=1
+          "${headless[@]}" cargo test --locked --no-default-features --features visual-capture,tray --bin lawn-panel notification_center::popup_layout_tests -- --test-threads=1
           "${headless[@]}" cargo run --locked --no-default-features --features visual-capture --example visual-capture -- "$RUNNER_TEMP/lawn-panel-captures"
       - uses: actions/upload-artifact@v4
         if: always()

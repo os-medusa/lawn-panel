@@ -213,6 +213,16 @@ pub struct Services {
     stop: Arc<AtomicBool>,
 }
 impl Services {
+    /// Isolated opt-in visual fixture: no bus, worker, hardware or app launch.
+    #[cfg(feature = "visual-capture")]
+    pub fn visual_fixture() -> Self {
+        let (_, updates) = async_channel::bounded(1);
+        Self {
+            updates,
+            handle: Arc::new(Mutex::new(None)),
+            stop: Arc::new(AtomicBool::new(true)),
+        }
+    }
     pub fn start() -> Self {
         Self::launch(
             || (Connection::system().ok(), Connection::session().ok()),

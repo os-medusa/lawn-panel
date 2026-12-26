@@ -91,7 +91,7 @@ impl Render for KeyboardMenuView {
             .p(px(CONTENT_MARGIN))
             .flex()
             .flex_col()
-            .overflow_y_scroll()
+            .overflow_hidden()
             .bg(Rgba::from(theme.second_background))
             .rounded(px(theme.window_radius as f32))
             .text_color(ink)
@@ -103,6 +103,7 @@ impl Render for KeyboardMenuView {
             Availability::Ready(k) if self.active() && k.layouts.len() > 1 => Some(k.clone()),
             _ => None,
         };
+        let mut list = div().w_full().flex().flex_col().flex_none();
         if let Some(keyboard) = keyboard {
             for layout in keyboard.layouts {
                 let active = layout == keyboard.current;
@@ -114,7 +115,7 @@ impl Render for KeyboardMenuView {
                     icon.set_color(Some(check.into()));
                     marker = marker.child(icon.element(cx));
                 }
-                root = root.child(
+                list = list.child(
                     div()
                         .id(layout.clone())
                         .role(Role::MenuItem)
@@ -144,7 +145,13 @@ impl Render for KeyboardMenuView {
         } else {
             window.remove_window();
         }
-        root
+        root.child(
+            div()
+                .id("keyboard-menu-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .child(list),
+        )
     }
 }
 #[cfg(test)]

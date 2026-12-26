@@ -2,7 +2,7 @@
 //! Calendar popup presentation.
 use crate::pointer_popup::{PointerPopup, anchored_options};
 use gpui::{
-    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
     StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 use lawn_panel::{Palette, calendar_model::MonthCalendar, settings};
@@ -62,7 +62,7 @@ impl CalendarPopup {
             window,
             window.viewport_size().width - px(12.),
             WIDTH,
-            HEIGHT,
+            crate::pointer_popup::fit_popup_height(window, cx, HEIGHT),
         );
         self.popup.toggle(options, cx, move |_, cx| {
             cx.new(|_| CalendarView::new(palette))
@@ -75,6 +75,7 @@ struct CalendarView {
     palette: Rc<Cell<Palette>>,
     status: Option<String>,
     settings_available: bool,
+    scroll: ScrollHandle,
 }
 impl CalendarView {
     fn new(palette: Rc<Cell<Palette>>) -> Self {
@@ -83,6 +84,7 @@ impl CalendarView {
             palette,
             status: None,
             settings_available: settings::installed(),
+            scroll: ScrollHandle::new(),
         }
     }
 }
@@ -150,15 +152,12 @@ impl Render for CalendarView {
             }
             grid = grid.child(row);
         }
-        div()
-            .size_full()
+        let content = div()
+            .w_full()
+            .flex_none()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .p(px(10.))
-            .bg(rgb(colors.background))
-            .text_color(rgb(colors.foreground))
-            .text_size(px(13.))
             .child(
                 div()
                     .flex()
@@ -266,6 +265,47 @@ impl Render for CalendarView {
                     .text_size(px(11.))
                     .text_color(rgb(colors.secondary))
                     .child(self.status.clone().unwrap_or_default()),
+            );
+        div()
+            .size_full()
+            .p(px(10.))
+            .overflow_hidden()
+            .bg(rgb(colors.background))
+            .text_color(rgb(colors.foreground))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .id("calendar-scroll")
+                    .size_full()
+                    .track_scroll(&self.scroll)
+                    .overflow_y_scroll()
+                    .child(content),
             )
+    }
+}
+
+#[cfg(all(test, feature = "visual-capture"))]
+mod popup_layout_tests {
+    use super::*;
+    use crate::pointer_popup::layout_test_helpers;
+    use gpui::{point, size};
+
+    #[test]
+    fn constrained_calendar_settings_and_footer_reachable() {
+        for scale in [1., 1.5, 2.] {
+            let mut app = layout_test_helpers::context();
+            let handle = app
+                .open_window(size(px(WIDTH), px(160.)), |_, cx| {
+                    cx.new(|_| CalendarView::new(Rc::new(Cell::new(Palette::Light))))
+                })
+                .unwrap();
+            layout_test_helpers::scroll_to_bottom(
+                &mut app,
+                handle,
+                scale,
+                point(px(164.), px(80.)),
+                |view| view.scroll.clone(),
+            );
+        }
     }
 }
