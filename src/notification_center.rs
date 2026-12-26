@@ -3,11 +3,11 @@
 //! Copyright 2026 Reion Wong <reionwong@gmail.com>, BSD-3-Clause;
 //! Cutefish notification_centre.{h,cpp}, b9331feaf41b332672d4f0d4302056552a5a8323.
 //! Independently implemented GPUI presentation; no fabricated glass pixels.
-use crate::pointer_popup::{PointerPopup, anchored_options};
+use crate::pointer_popup::{PointerPopup, anchored_options_with_offset};
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    WindowBackgroundAppearance, WindowKind, div, point, px, rgb, rgba,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px, rgb,
+    rgba,
 };
 use lawn_panel::{
     Palette,
@@ -271,14 +271,15 @@ impl NotificationCenter {
                 )
             })
             .unwrap_or((0., 480.));
-        let mut options =
-            anchored_options(window, window.viewport_size().width - px(1.), WIDTH, height);
         // Original starts at y=workarea.y, then card has 8px inset. The
         // generic popup gap is for menu/control popups, not this center.
-        if let WindowKind::AnchoredPopup(popup) = &mut options.kind {
-            popup.offset = point(px(0.), px(offset));
-        }
-        options.window_background = WindowBackgroundAppearance::Transparent;
+        let options = anchored_options_with_offset(
+            window,
+            window.viewport_size().width - px(1.),
+            WIDTH,
+            height,
+            px(offset),
+        );
         self.popup.toggle(options, cx, move |_, cx| {
             cx.new(|cx| CenterView::new(live, palette, cx))
         });
@@ -852,7 +853,7 @@ mod popup_layout_tests {
                 &mut app,
                 handle,
                 scale,
-                point(px(202.), px(130.)),
+                gpui::point(px(202.), px(130.)),
                 |view| view.scroll.clone(),
             );
         }

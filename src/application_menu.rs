@@ -6,13 +6,11 @@
 //! its own beyond-window host and exposes Fn() actions, not a native popup
 //! Window/press token. Reuse its labels, theme, icons and metrics here, while
 //! the actual layer-anchored popup remains the source of the input serial.
-use crate::pointer_popup::{PointerPopup, anchored_left_options};
+use crate::pointer_popup::{PointerPopup, submenu_options};
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowKind, canvas, div, point,
-    popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity},
-    px, size,
+    Subscription, Window, canvas, div, px, size,
 };
 use lawn_panel::{
     Palette,
@@ -41,7 +39,6 @@ const ICON_SIZE: f32 = 22.;
 const ARROW_SIZE: f32 = 20.;
 const ITEM_SPACING: f32 = 10.;
 const SHORTCUT_SPACING: f32 = 26.;
-const SUBMENU_OVERLAP: f32 = 2.;
 const SCREEN_MARGIN: f32 = 6.;
 
 /// Source mnemonic rules: '_' is a marker; '__' is one literal underscore.
@@ -505,23 +502,7 @@ impl ApplicationMenuView {
             self.desired_child = None;
             return;
         }
-        let overlap = px(SUBMENU_OVERLAP);
-        let mut options = anchored_left_options(window, px(0.), width, height);
-        if let WindowKind::AnchoredPopup(popup) = &mut options.kind {
-            popup.anchor_rect = Bounds {
-                origin: point(overlap, row.origin.y - px(CONTENT_MARGIN)),
-                size: size(
-                    (window.viewport_size().width - overlap * 2.).max(px(1.)),
-                    px(ROW_HEIGHT),
-                ),
-            };
-            popup.anchor = PopupAnchor::TopRight;
-            popup.gravity = PopupGravity::BottomRight;
-            popup.offset = point(px(0.), px(0.));
-            popup.constraint_adjustment = PopupConstraintAdjustment::FLIP_X
-                | PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::SLIDE_Y;
-        }
+        let options = submenu_options(window, row, width, height);
         let lease = Rc::new(Cell::new(true));
         self.opened_child = Some((id, lease.clone()));
         let actions = self.actions.clone();
@@ -754,7 +735,7 @@ impl Render for ApplicationMenuView {
         }
         div()
             .id("application-menu-surface")
-            .on_hover(cx.listener(|view, hovered, _, cx| {
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 if !*hovered && view.opened_child.is_none() {
                     view.clear_hover(cx);
                 }

@@ -2,7 +2,7 @@ name: Native Panel integration
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, popup/gpui-base]
     paths:
       - '.github/workflows/native-e2e.yml'
       - 'ci/native-e2e/**'
@@ -24,6 +24,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      LAWN_PANEL_TOOLKIT_REV: 9e2d0205f2badf41cc1e26e2625b0b4f568cca46
       LAWN_COMPOSITOR_REV: ea549f9b44c1774728876da82c3249c24222059e
       LAWN_COMPOSITOR_TOOLKIT_REV: 6e6d8d84eb244cd2f2b67abc627f556a378a10b1
     steps:
@@ -47,7 +48,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: os-medusa/lawn-toolkit
-          ref: 05facb22b33c24c1bb4f5f166d25b420b448a989
+          ref: ${{ env.LAWN_PANEL_TOOLKIT_REV }}
           path: panel/deps/lawn-toolkit
           persist-credentials: false
       - name: Checkout exact Panel Framework

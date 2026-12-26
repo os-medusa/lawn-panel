@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! Actual standalone GPUI top layer-shell MenuBar. The original source row
 //! geometry and artwork live in `lawn_panel::{bar,panel_strip,symbols}`.
-#[cfg(all(feature = "native-protocols", feature = "desktop"))]
-use crate::application_menu::{self, ApplicationMenuView};
 use crate::calendar::CalendarPopup;
 #[cfg(all(feature = "native-protocols", feature = "desktop"))]
 use crate::keyboard_menu::{self, KeyboardMenuView};
 #[cfg(all(feature = "native-protocols", feature = "tray"))]
 use crate::notification_center::NotificationCenter;
+#[cfg(all(feature = "native-protocols", feature = "desktop"))]
+use crate::{
+    application_menu::{self, ApplicationMenuView},
+    pointer_popup::MenuIntent,
+};
 #[cfg(feature = "desktop")]
 use crate::{
     control::{self, ControlPage, LiveState, QuickSettings},
@@ -205,9 +208,9 @@ struct Panel {
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
     application_menu: PointerPopup,
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
-    menu_open: Option<(u32, i32)>,
+    menu_open: Option<MenuIntent>,
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
-    menu_pending: Option<(u32, i32)>,
+    menu_pending: Option<MenuIntent>,
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
     keyboard_menu: PointerPopup,
     geometry: Geometry,
@@ -593,7 +596,7 @@ impl Panel {
         if active && let Some((revision, id)) = session.take_activation_requested() {
             // App-requested opening only prepares a subtree, never activation.
             // Wait for a measured current top-level row before choosing its anchor.
-            self.queue_application_menu(revision, id, cx);
+            self.queue_application_menu(revision, id, false, cx);
         }
         cx.notify();
     }
@@ -660,10 +663,16 @@ impl Panel {
         self.user_menu.dismiss(cx);
         #[cfg(feature = "tray")]
         self.dismiss_tray(cx);
-        if self.control_page == Some(page) && !self.controls.is_idle() {
+        if crate::pointer_popup::repeated_request(
+            &page,
+            self.control_page.as_ref(),
+            self.pending_control.as_ref().map(|(page, _)| page),
+            self.controls.is_idle(),
+        ) {
             self.controls.dismiss(cx);
             self.control_page = None;
             self.pending_control = None;
+            cx.notify();
             return;
         }
         if !self.controls.is_idle() {
@@ -900,23 +909,27 @@ impl Panel {
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
     fn close_application_menu(&mut self, cx: &mut Context<Self>) {
         self.menu_pending = None;
-        if let Some((revision, id)) = self.menu_open.take()
+        if let Some(intent) = self.menu_open.take()
             && let Some(session) = &self.native_session
         {
-            session.actions().close(revision, id);
+            session.actions().close(intent.key.0, intent.key.1);
         }
         self.application_menu.dismiss(cx);
     }
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
     fn sync_application_menu(&mut self, next: &PanelSnapshot, cx: &mut Context<Self>) {
-        let Some((old_revision, id)) = self.menu_open else {
-            if let Some((revision, _)) = self.menu_pending
-                && next.menu.as_ref().is_none_or(|m| m.revision != revision)
+        let Some(intent) = self.menu_open else {
+            if let Some(pending) = self.menu_pending
+                && next
+                    .menu
+                    .as_ref()
+                    .is_none_or(|m| m.revision != pending.key.0)
             {
                 self.menu_pending = None;
             }
             return;
         };
+        let (old_revision, id) = intent.key;
         let compatible = self
             .native_state
             .menu
@@ -951,13 +964,19 @@ impl Panel {
             // subtree once that role has actually closed.
             self.application_menu.dismiss(cx);
             self.menu_open = None;
-            self.menu_pending = Some((menu.revision, id));
+            self.menu_pending = Some(intent.with_revision(menu.revision));
             return;
         }
-        self.menu_open = Some((menu.revision, id));
+        self.menu_open = Some(intent.with_revision(menu.revision));
     }
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
-    fn queue_application_menu(&mut self, revision: u32, id: i32, cx: &mut Context<Self>) {
+    fn queue_application_menu(
+        &mut self,
+        revision: u32,
+        id: i32,
+        explicit_click: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(menu) = self
             .native_state
             .menu
@@ -971,13 +990,20 @@ impl Panel {
         }) {
             return;
         }
-        if self.menu_pending == Some((revision, id))
-            || (self.menu_open == Some((revision, id)) && !self.application_menu.is_idle())
+        let key = (revision, id);
+        if let Some(pending) = self.menu_pending.as_mut()
+            && pending.confirm(key, explicit_click)
+        {
+            return;
+        }
+        if !self.application_menu.is_idle()
+            && let Some(active) = self.menu_open.as_mut()
+            && active.confirm(key, explicit_click)
         {
             return;
         }
         self.close_application_menu(cx);
-        self.menu_pending = Some((revision, id));
+        self.menu_pending = Some(MenuIntent::new(key, explicit_click));
         cx.notify();
     }
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
@@ -1006,10 +1032,22 @@ impl Panel {
                 session.actions().activate(revision, id, window);
             }
             self.close_application_menu(cx);
-        } else if self.menu_open == Some((revision, id)) && !self.application_menu.is_idle() {
+        } else if crate::pointer_popup::repeated_request(
+            &(revision, id),
+            self.menu_open.as_ref().and_then(|intent| {
+                intent.toggle_key(self.application_menu.visible_handle().is_some())
+            }),
+            self.menu_pending
+                .as_ref()
+                .and_then(MenuIntent::explicit_key),
+            self.application_menu.is_idle(),
+        ) {
+            // A repeated pointer release cancels an unconsumed queued open.
+            // Hover/remote prepare still goes through the idempotent queue.
             self.close_application_menu(cx);
+            cx.notify();
         } else {
-            self.queue_application_menu(revision, id, cx);
+            self.queue_application_menu(revision, id, true, cx);
         }
     }
     #[cfg(all(feature = "native-protocols", feature = "desktop"))]
@@ -1017,9 +1055,10 @@ impl Panel {
         if !self.native_active || !self.application_menu.is_idle() {
             return;
         }
-        let Some((revision, id)) = self.menu_pending.take() else {
+        let Some(intent) = self.menu_pending.take() else {
             return;
         };
+        let (revision, id) = intent.key;
         let Some(menu) = self
             .native_state
             .menu
@@ -1065,7 +1104,7 @@ impl Panel {
             width,
             height,
         );
-        self.menu_open = Some((revision, id));
+        self.menu_open = Some(intent);
         self.application_menu.toggle(opts, cx, move |window, cx| {
             cx.new(|cx| ApplicationMenuView::new(actions, menu, id, palette, window, cx))
         });
@@ -1082,7 +1121,9 @@ impl Panel {
     ) -> AnyElement {
         let key = menu_key(id);
         let revision = menu.revision;
-        let checked = self.menu_open == Some((revision, id))
+        let checked = self
+            .menu_open
+            .is_some_and(|intent| intent.key == (revision, id))
             && self.application_menu.visible_handle().is_some();
         let row = self
             .geometry
@@ -1100,7 +1141,7 @@ impl Panel {
         if item.submenu() {
             row.on_hover(cx.listener(move |panel, hovered, _, cx| {
                 if *hovered && (panel.menu_open.is_some() || panel.menu_pending.is_some()) {
-                    panel.queue_application_menu(revision, id, cx);
+                    panel.queue_application_menu(revision, id, false, cx);
                 }
             }))
             .into_any_element()
@@ -1255,11 +1296,11 @@ impl Panel {
             if self.keyboard_menu.visible_handle().is_some() {
                 selected = Some("keyboard".to_owned());
             }
-            if let Some((_, id)) = self
+            if let Some(intent) = self
                 .menu_open
                 .filter(|_| self.application_menu.visible_handle().is_some())
             {
-                selected = Some(menu_key(id));
+                selected = Some(menu_key(intent.key.1));
             }
         }
         #[cfg(feature = "tray")]

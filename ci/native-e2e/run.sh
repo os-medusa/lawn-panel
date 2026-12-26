@@ -2,9 +2,20 @@
 # Isolated source-level integration, not a desktop installation or GPU/KMS qualification.
 set -euo pipefail
 : "${PANEL_SOURCE:?}" "${COMPOSITOR_SOURCE:?}" "${LAWN_TOOLKIT_CHECKOUT:?}" "${EVIDENCE_DIR:?}"
-: "${LAWN_COMPOSITOR_REV:?}" "${LAWN_COMPOSITOR_TOOLKIT_REV:?}"
+: "${LAWN_PANEL_TOOLKIT_REV:?}" "${LAWN_COMPOSITOR_REV:?}" "${LAWN_COMPOSITOR_TOOLKIT_REV:?}"
 fixture="$PANEL_SOURCE/ci/native-e2e"
 mkdir -p "$EVIDENCE_DIR"
+# Client and compositor Toolkit pins are deliberately independent. Verify the
+# actual clean client input before applying the separate server fixture.
+panel_head=$(git -C "$PANEL_SOURCE" rev-parse --verify HEAD)
+panel_tree=$(git -C "$PANEL_SOURCE" rev-parse --verify 'HEAD^{tree}')
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+  [[ "$panel_head" == "${GITHUB_SHA:?}" ]]
+fi
+panel_status=$(git -C "$PANEL_SOURCE" status --porcelain=v1 --untracked-files=all)
+[[ -z "$panel_status" ]]
+[[ "$(git -C "$PANEL_SOURCE/deps/lawn-toolkit" rev-parse HEAD)" == "$LAWN_PANEL_TOOLKIT_REV" ]]
+[[ -z "$(git -C "$PANEL_SOURCE/deps/lawn-toolkit" status --porcelain=v1 --untracked-files=all)" ]]
 [[ "$(git -C "$COMPOSITOR_SOURCE" rev-parse HEAD)" == "$LAWN_COMPOSITOR_REV" ]]
 [[ "$(git -C "$LAWN_TOOLKIT_CHECKOUT" rev-parse HEAD)" == "$LAWN_COMPOSITOR_TOOLKIT_REV" ]]
 git -C "$COMPOSITOR_SOURCE" diff --quiet HEAD --
@@ -23,7 +34,15 @@ git -C "$COMPOSITOR_SOURCE" diff --exit-code HEAD -- Cargo.lock Cargo.toml
 (
   cd "$PANEL_SOURCE"
   bash scripts/prepare-deps.sh
+  [[ "$(git -C deps/lawn-toolkit rev-parse HEAD)" == "$LAWN_PANEL_TOOLKIT_REV" ]]
+  [[ -z "$(git -C deps/lawn-toolkit status --porcelain=v1 --untracked-files=all)" ]]
+  [[ "$(git -C deps/lawn-framework diff --name-only HEAD --)" == Cargo.toml ]]
+  [[ -z "$(git -C deps/lawn-framework ls-files --others --exclude-standard)" ]]
   cargo build --locked --bin lawn-panel
+  [[ "$(git rev-parse --verify HEAD)" == "$panel_head" ]]
+  [[ "$(git rev-parse --verify 'HEAD^{tree}')" == "$panel_tree" ]]
+  panel_status=$(git status --porcelain=v1 --untracked-files=all)
+  [[ -z "$panel_status" ]]
 ) 2>&1 | tee "$EVIDENCE_DIR/panel-build.log"
 panel_bin="$PANEL_SOURCE/target/debug/lawn-panel"
 [[ -x "$panel_bin" ]]
@@ -51,10 +70,19 @@ icd=$(find /usr/share/vulkan/icd.d -maxdepth 1 -name 'lvp_icd*.json' -print -qui
 grep -F vulkan_lvp "$icd"
 {
   printf 'Panel source: '; git -C "$PANEL_SOURCE" rev-parse HEAD
+  printf 'Panel source tree: '; git -C "$PANEL_SOURCE" rev-parse 'HEAD^{tree}'
+  printf 'Panel Toolkit: '; git -C "$PANEL_SOURCE/deps/lawn-toolkit" rev-parse HEAD
+  printf 'Panel Toolkit tree: '; git -C "$PANEL_SOURCE/deps/lawn-toolkit" rev-parse 'HEAD^{tree}'
+  printf 'Panel Framework: '; git -C "$PANEL_SOURCE/deps/lawn-framework" rev-parse HEAD
+  printf 'Panel Framework source tree: '; git -C "$PANEL_SOURCE/deps/lawn-framework" rev-parse 'HEAD^{tree}'
   printf 'Compositor source: '; git -C "$COMPOSITOR_SOURCE" rev-parse HEAD
+  printf 'Compositor source tree (before fixture patches): '; git -C "$COMPOSITOR_SOURCE" rev-parse 'HEAD^{tree}'
   printf 'Compositor Toolkit: '; git -C "$LAWN_TOOLKIT_CHECKOUT" rev-parse HEAD
+  printf 'Compositor Toolkit tree: '; git -C "$LAWN_TOOLKIT_CHECKOUT" rev-parse 'HEAD^{tree}'
   rustc --version
   sha256sum "$panel_bin" "$compositor_test" "$icd"
+  sha256sum "$PANEL_SOURCE/Cargo.lock" "$PANEL_SOURCE/deps/lawn-framework/Cargo.toml" \
+    "$PANEL_SOURCE/patches/gpui-fast-linux-0.1.24-panel-native.patch"
   cat "$fixture/patches.sha256"
 } > "$EVIDENCE_DIR/inputs.txt"
 # The fresh hosted container has no host Wayland/session bus. The actual

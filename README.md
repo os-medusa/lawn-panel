@@ -107,7 +107,7 @@ locked archive SHA-256, with the narrow audited patch under ignored `deps/`.
 No Cargo cache or system GPUI installation is edited. See the native bridge
 patch for exact lifecycle hooks.
 
-Native mode requires `zwlr_layer_shell_v1`. See the [compositor contract](docs/compositor-contract.md).
+Native mode requires `zwlr_layer_shell_v1`. See the [compositor contract](docs/compositor-contract.md). The [Toolkit popup host integration](docs/popup-toolkit-integration.md) preserves native roles and the source-specific popup geometry while sharing the Toolkit factory; it never substitutes an overlay or a second GPUI engine.
 A different layer-shell compositor can host it. Both GUI modes connect the
 same live service adapters; they never fabricate missing data. On a host
 without the Cutefish service, brightness, appearance and Settings functions

@@ -5,14 +5,12 @@
 //! an icon, submenu, toggle type, action or service owner.
 use crate::{
     control::LiveState,
-    pointer_popup::{PointerPopup, anchored_left_options},
+    pointer_popup::{PointerPopup, submenu_options},
 };
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, Entity, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Render, Role, StatefulInteractiveElement, Styled,
-    Subscription, Window, WindowKind, canvas, div, point,
-    popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity},
-    px, size,
+    Subscription, Window, canvas, div, px, size,
 };
 use lawn_panel::{
     Palette,
@@ -36,7 +34,6 @@ const CHECK_COLUMN: f32 = 19.;
 const ARROW_SIZE: f32 = 20.;
 const ICON_SIZE: f32 = 22.;
 const ITEM_SPACING: f32 = 10.;
-const SUBMENU_OVERLAP: f32 = 2.;
 const SCREEN_MARGIN: f32 = 6.;
 
 fn plain_label(text: &str) -> String {
@@ -418,23 +415,7 @@ impl TrayMenuView {
             };
             menu_size(Some(&entry.children), window, cx)
         };
-        let overlap = px(SUBMENU_OVERLAP);
-        let mut options = anchored_left_options(window, px(0.), width, height);
-        if let WindowKind::AnchoredPopup(popup) = &mut options.kind {
-            popup.anchor_rect = Bounds {
-                origin: point(overlap, row.origin.y - px(CONTENT_MARGIN)),
-                size: size(
-                    (window.viewport_size().width - overlap * 2.).max(px(1.)),
-                    px(ROW_HEIGHT),
-                ),
-            };
-            popup.anchor = PopupAnchor::TopRight;
-            popup.gravity = PopupGravity::BottomRight;
-            popup.offset = point(px(0.), px(0.));
-            popup.constraint_adjustment = PopupConstraintAdjustment::FLIP_X
-                | PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::SLIDE_Y;
-        }
+        let options = submenu_options(window, row, width, height);
         let mut path = self.path.clone();
         path.push(id);
         let request = {
@@ -755,7 +736,7 @@ impl Render for TrayMenuView {
             .id("sni-menu-surface")
             .role(Role::Menu)
             .size_full()
-            .on_hover(cx.listener(|view, hovered, _, cx| {
+            .on_hover(cx.listener(|view, hovered: &bool, _, cx| {
                 if !*hovered && view.opened.is_none() {
                     view.clear_hover(cx);
                 }

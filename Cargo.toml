@@ -9,10 +9,10 @@ description = "Standalone menu bar and desktop status panel for Lawn"
 [features]
 visual-capture = ["gui", "desktop", "gpui/test-support", "gpui_platform/headless-renderer", "gpui_platform/text-system", "dep:image"]
 default = ["gui", "desktop", "tray", "audio", "native-protocols"]
-gui = ["dep:gpui", "dep:gpui_platform", "lawn-toolkit?/gpui-fast", "dep:image"]
+gui = ["dep:gpui", "dep:gpui_platform", "dep:lawn-toolkit", "lawn-toolkit/gpui-fast", "dep:image"]
 compositor-protocols = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-scanner", "dep:wayland-protocols-wlr", "dep:bitflags"]
 native-protocols = ["gui", "compositor-protocols", "dep:gpui_platform_linux", "dep:raw-window-handle", "dep:async-channel"]
-desktop = ["dep:lawn-clients", "dep:lawn-toolkit", "dep:async-channel", "dep:async-io", "dep:futures-lite", "lawn-toolkit/native-locale", "dep:libloading", "dep:libc"]
+desktop = ["dep:lawn-clients", "dep:lawn-toolkit", "lawn-toolkit/dbus", "dep:async-channel", "dep:async-io", "dep:futures-lite", "lawn-toolkit/native-locale", "dep:libloading", "dep:libc"]
 tray = ["desktop", "dep:zbus", "dep:image"]
 audio = ["desktop", "lawn-clients/native-audio", "dep:libc"]
 
@@ -28,7 +28,7 @@ gpui_platform_linux = { package = "gpui-fast-linux", version = "=0.1.24", defaul
 gpui = { package = "gpui-fast", version = "=0.1.24", default-features = false, optional = true }
 gpui_platform = { package = "gpui-fast-platform", version = "=0.1.24", default-features = false, features = ["wayland"], optional = true }
 lawn-clients = { path = "deps/lawn-framework/clients", optional = true }
-lawn-toolkit = { path = "deps/lawn-toolkit", default-features = false, features = ["dbus"], optional = true }
+lawn-toolkit = { path = "deps/lawn-toolkit", default-features = false, optional = true }
 async-channel = { version = "=2.5.0", optional = true }
 async-io = { version = "=2.7.0", optional = true }
 futures-lite = { version = "=2.7.0", optional = true }

@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: os-medusa/lawn-toolkit
-          ref: 05facb22b33c24c1bb4f5f166d25b420b448a989
+          ref: 9e2d0205f2badf41cc1e26e2625b0b4f568cca46
           path: deps/lawn-toolkit
           persist-credentials: false
       - run: bash scripts/prepare-deps.sh
@@ -63,6 +63,7 @@ jobs:
           test -n "$icd"
           headless=(env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u XAUTHORITY -u DBUS_SESSION_BUS_ADDRESS -u DBUS_SYSTEM_BUS_ADDRESS XDG_RUNTIME_DIR="$runtime" VK_DRIVER_FILES="$icd" VK_ICD_FILENAMES="$icd" EGL_PLATFORM=surfaceless)
           "${headless[@]}" cargo test --locked --no-default-features --features visual-capture --bin lawn-panel pointer_popup::tests -- --test-threads=1
+          "${headless[@]}" cargo test --locked --features visual-capture --bin lawn-panel pointer_popup::tests -- --test-threads=1
           "${headless[@]}" cargo test --locked --no-default-features --features visual-capture --bin lawn-panel popup_layout_tests -- --test-threads=1
           "${headless[@]}" cargo test --locked --no-default-features --features visual-capture,tray --bin lawn-panel notification_center::popup_layout_tests -- --test-threads=1
           "${headless[@]}" cargo run --locked --no-default-features --features visual-capture --example visual-capture -- "$RUNNER_TEMP/lawn-panel-captures"
