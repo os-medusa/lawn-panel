@@ -6,7 +6,7 @@ reference `b9331feaf41b332672d4f0d4302056552a5a8323`. The shared Toolkit
 popup host is built on the exact gpui-base **1.1.0** registry archive
 (SHA-256 `3de2f30a2c48143ede7656e7aab45684e39734f2f9eb087f4df2c71ac520c594`)
 with default features disabled and its `gpui-fast` engine selected. The
-client Toolkit pin is `9e2d0205f2badf41cc1e26e2625b0b4f568cca46`
+original popup qualification Toolkit pin was `9e2d0205f2badf41cc1e26e2625b0b4f568cca46`
 (tree `64f41d0bf768b60b247cd277d0439efd68248e94`), based on the separate
 Scroller parent `f1c783295575396d22fda9a17598a3786def0d5c`. The
 Panel keeps GPUI Fast **0.1.24**, including its exact existing Linux
@@ -15,6 +15,14 @@ Toolkit Wayland axis-stop compatibility patch is not applied or modified by
 this Popup migration; any consumer patch composition and paged native
 gesture qualification is separate. No second GPUI runtime or gpui-component
 is introduced.
+
+The account badge follow-up pins client Toolkit `2fb00135b617438773b1311426ea1bd83b1b1967`
+(tree `bb4c03231703c4f61febe35574c60a824dd8d18d`). Its shared
+`account_badge` preserves the 16px color backing, local GPUI image loader,
+cover crop and the existing parent click/selected-plate logic. The historical
+popup qualification applies to the original pin above; the independently
+pinned compositor fixture is not changed.
+
 The exact gpui-base Apache 2.0 license and Longbridge notice are retained
 in [LICENSES](../LICENSES/gpui-base-Apache-2.0.txt); existing MIT,
 BSD-3-Clause and asset notices remain unchanged.

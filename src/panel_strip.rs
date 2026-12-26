@@ -5,7 +5,7 @@
 use crate::bar::{self, Appearance, Fill};
 use gpui::{
     AnyElement, Div, FontFeatureTag, FontFeatures, FontWeight, IntoElement, ParentElement, Styled,
-    div, linear_color_stop, linear_gradient, px, rgb, rgba,
+    div, linear_color_stop, linear_gradient, px, rgba,
 };
 
 #[derive(Clone, Debug)]
@@ -185,16 +185,10 @@ pub fn avatar(
     image: Option<std::path::PathBuf>,
     checked: bool,
 ) -> Div {
-    let badge = div()
-        .size(px(bar::ICON_SIZE))
-        .rounded_full()
-        .overflow_hidden()
-        .bg(rgb(color));
-    let badge = if let Some(image) = image {
-        use gpui::{ObjectFit, StyledImage};
-        badge.child(gpui::img(image).size_full().object_fit(ObjectFit::Cover))
-    } else {
-        badge
-    };
+    let badge = lawn_toolkit::ui::user_avatar::account_badge(
+        px(bar::ICON_SIZE),
+        lawn_toolkit::ui::geometry::Color::rgb(color),
+        image,
+    );
     entry(style, EntryKind::User, checked, badge)
 }

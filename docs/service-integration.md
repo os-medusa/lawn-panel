@@ -3,8 +3,8 @@
 Pinned inputs, prepared under ignored deps/:
 
 * [Lawn Framework 874c104ccbfc2cdab816f8f2e1f47320b2c952ab](https://github.com/os-medusa/lawn-framework/tree/874c104ccbfc2cdab816f8f2e1f47320b2c952ab)
-* [Lawn Toolkit 9e2d0205f2badf41cc1e26e2625b0b4f568cca46](https://github.com/os-medusa/lawn-toolkit/tree/9e2d0205f2badf41cc1e26e2625b0b4f568cca46),
-  shared popup-host/Scroller candidate. The Framework source originally pins
+* [Lawn Toolkit 2fb00135b617438773b1311426ea1bd83b1b1967](https://github.com/os-medusa/lawn-toolkit/tree/2fb00135b617438773b1311426ea1bd83b1b1967),
+  shared popup-host/Scroller and component candidate. The Framework source originally pins
   05facb22b33c24c1bb4f5f166d25b420b448a989; preparation verifies that exact original declaration before
   substituting the common reviewed sibling Toolkit path. Historical source
   links below describe the original service API integration.
