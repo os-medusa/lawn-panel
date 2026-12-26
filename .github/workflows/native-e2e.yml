@@ -2,12 +2,15 @@ name: Native Panel integration
 on:
   workflow_dispatch:
   push:
-    branches: [main, popup/gpui-base]
+    branches: [main, popup/gpui-base, components/gpui-base]
     paths:
       - '.github/workflows/native-e2e.yml'
       - 'ci/native-e2e/**'
       - 'src/pointer_popup.rs'
       - 'src/panel.rs'
+      - 'src/panel_strip.rs'
+      - 'scripts/prepare-deps.sh'
+      - 'Cargo.lock'
       - 'src/application_menu.rs'
 permissions:
   contents: read
