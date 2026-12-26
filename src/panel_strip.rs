@@ -185,7 +185,7 @@ pub fn avatar(
     image: Option<std::path::PathBuf>,
     checked: bool,
 ) -> Div {
-    let badge = lawn_toolkit::ui::user_avatar::account_badge(
+    let badge = lawn_toolkit::ui::avatar::account_badge(
         px(bar::ICON_SIZE),
         lawn_toolkit::ui::geometry::Color::rgb(color),
         image,

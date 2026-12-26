@@ -2,8 +2,8 @@
 # The two exact private source trees remain ignored build inputs, never vendored.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-framework=874c104ccbfc2cdab816f8f2e1f47320b2c952ab
-toolkit=2fb00135b617438773b1311426ea1bd83b1b1967
+framework=c1768ac16334df87ec2178bd0c3f8111151603a0
+toolkit=edbce85d17a9bae34b53ed2b3a364877daac7b46
 mkdir -p deps
 prepare_one() {
   local repo=$1 sha=$2 path="deps/$1"
@@ -26,7 +26,7 @@ from pathlib import Path
 import subprocess
 p=Path("deps/lawn-framework/Cargo.toml")
 original=subprocess.check_output(["git","-C","deps/lawn-framework","show","HEAD:Cargo.toml"],text=True)
-old='git = "https://github.com/os-medusa/lawn-toolkit", rev = "05facb22b33c24c1bb4f5f166d25b420b448a989"'
+old='git = "https://github.com/os-medusa/lawn-toolkit", rev = "edbce85d17a9bae34b53ed2b3a364877daac7b46"'
 assert original.count(old)==1, "Unexpected Framework Toolkit pin"
 prepared=original.replace(old,'path = "../lawn-toolkit"')
 if p.read_text() not in (original,prepared):
