@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/native-e2e.yml'
       - 'ci/native-e2e/**'
+      - 'src/pointer_popup.rs'
+      - 'src/panel.rs'
+      - 'src/application_menu.rs'
 permissions:
   contents: read
 jobs:

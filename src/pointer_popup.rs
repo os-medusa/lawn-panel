@@ -86,7 +86,14 @@ fn close_handle(handle: AnyWindowHandle, cx: &mut App) -> bool {
 fn retire(state: &Rc<RefCell<State>>, cx: &mut App) {
     let handle = state.borrow_mut().gate.retire();
     if let Some(handle) = handle {
-        close_handle(handle, cx);
+        // The gate is Dead now, even if an opening task completes later.
+        // Do not recursively emit window_closed while GPUI is delivering its
+        // parent window_closed subscribers. Retire only this exact child
+        // after the current effect cycle so descendants receive their own
+        // closure events as well.
+        cx.defer(move |cx| {
+            close_handle(handle, cx);
+        });
     }
 }
 impl PointerPopup {
@@ -108,7 +115,23 @@ impl PointerPopup {
                     }
                 };
                 if reset {
-                    let _ = owner.update(cx, |_, cx| cx.notify());
+                    // Removing a child from a parent widget callback may
+                    // synchronously invoke on_window_closed while GPUI has
+                    // leased the parent's entity. Clear the exact child
+                    // gate immediately, but never lease that entity again
+                    // from this callback. Redraw the live parent after the
+                    // current effect cycle, without touching popup state.
+                    let owner = owner.clone();
+                    cx.defer(move |cx| {
+                        if cx
+                            .windows()
+                            .iter()
+                            .any(|window| window.window_id() == parent_id)
+                            && let Some(owner) = owner.upgrade()
+                        {
+                            cx.notify(owner.entity_id());
+                        }
+                    });
                 }
             }
         });
@@ -213,5 +236,311 @@ impl PointerPopup {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(all(test, feature = "visual-capture"))]
+mod tests {
+    use super::*;
+    use gpui::{
+        AppContext, HeadlessAppContext, InteractiveElement, IntoElement, MouseButton,
+        MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PlatformInput, Styled,
+        WindowHandle, div, rgb,
+    };
+    use std::sync::Arc;
+
+    struct Child;
+    impl Render for Child {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().bg(rgb(0x343434)).child("Popup")
+        }
+    }
+
+    /// The same parent-owned popup lifecycle as Panel's widget dispatch,
+    /// with real GPUI window operations and pointer events, no services.
+    struct Parent {
+        a: PointerPopup,
+        b: PointerPopup,
+    }
+    impl Parent {
+        fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+            Self {
+                a: PointerPopup::new(window, cx, "A"),
+                b: PointerPopup::new(window, cx, "B"),
+            }
+        }
+        fn toggle_a(&self, window: &mut Window, cx: &mut Context<Self>) {
+            self.b.dismiss(cx);
+            self.a
+                .toggle(anchored_options(window, px(64.), 128., 80.), cx, |_, cx| {
+                    cx.new(|_| Child)
+                });
+        }
+        fn toggle_b(&self, window: &mut Window, cx: &mut Context<Self>) {
+            self.a.dismiss(cx);
+            self.b.toggle(
+                anchored_options(window, px(144.), 128., 80.),
+                cx,
+                |_, cx| cx.new(|_| Child),
+            );
+        }
+    }
+    impl Render for Parent {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .bg(rgb(0x222222))
+                .child(
+                    div()
+                        .id("widget-a")
+                        .w(px(80.))
+                        .h(px(40.))
+                        .bg(rgb(if self.a.visible_handle().is_some() {
+                            0x4477aa
+                        } else {
+                            0x555555
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|parent, _, window, cx| parent.toggle_a(window, cx)),
+                        )
+                        .child("A"),
+                )
+                .child(
+                    div()
+                        .id("widget-b")
+                        .w(px(80.))
+                        .h(px(40.))
+                        .bg(rgb(if self.b.visible_handle().is_some() {
+                            0x4477aa
+                        } else {
+                            0x555555
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|parent, _, window, cx| parent.toggle_b(window, cx)),
+                        )
+                        .child("B"),
+                )
+        }
+    }
+    fn settle<T: Render + 'static>(app: &mut HeadlessAppContext, parent: WindowHandle<T>) {
+        app.run_until_parked();
+        app.update_window(parent.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        app.run_until_parked();
+    }
+    fn click<T: Render + 'static>(app: &mut HeadlessAppContext, parent: WindowHandle<T>, x: f32) {
+        let position = point(px(x), px(20.));
+        let events = [
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                modifiers: Default::default(),
+                pressed_button: None,
+            }),
+            PlatformInput::MouseDown(MouseDownEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                position,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+                click_count: 1,
+            }),
+        ];
+        for event in events {
+            app.update_window(parent.into(), |_, window, cx| {
+                window.dispatch_event(event, cx)
+            })
+            .unwrap();
+        }
+        settle(app, parent);
+    }
+    fn assert_state(app: &mut HeadlessAppContext, parent: WindowHandle<Parent>, a: bool, b: bool) {
+        app.update(|cx| {
+            let (a_open, b_open, a_idle, b_idle) = parent
+                .update(cx, |view, _, _| {
+                    (
+                        view.a.visible_handle().is_some(),
+                        view.b.visible_handle().is_some(),
+                        view.a.is_idle(),
+                        view.b.is_idle(),
+                    )
+                })
+                .unwrap();
+            assert_eq!((a_open, b_open, a_idle, b_idle), (a, b, !a, !b));
+            assert_eq!(cx.windows().len(), 1 + usize::from(a) + usize::from(b));
+        });
+    }
+    #[test]
+    fn actual_widget_toggle_switch_external_close_and_parent_retirement() {
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let parent = app
+            .open_window(size(px(240.), px(60.)), |window, cx| {
+                cx.new(|cx| Parent::new(window, cx))
+            })
+            .unwrap();
+        settle(&mut app, parent);
+        assert_state(&mut app, parent, false, false);
+        for _ in 0..3 {
+            click(&mut app, parent, 40.);
+            assert_state(&mut app, parent, true, false);
+            click(&mut app, parent, 40.);
+            assert_state(&mut app, parent, false, false);
+        }
+        click(&mut app, parent, 40.);
+        assert_state(&mut app, parent, true, false);
+        click(&mut app, parent, 120.);
+        assert_state(&mut app, parent, false, true);
+        click(&mut app, parent, 40.);
+        assert_state(&mut app, parent, true, false);
+        let child = app.update(|cx| {
+            parent
+                .update(cx, |view, _, _| view.a.visible_handle().unwrap())
+                .unwrap()
+        });
+        app.update(|cx| assert!(close_handle(child, cx)));
+        settle(&mut app, parent);
+        assert_state(&mut app, parent, false, false);
+        click(&mut app, parent, 120.);
+        assert_state(&mut app, parent, false, true);
+        app.update(|cx| assert!(close_handle(parent.into(), cx)));
+        app.run_until_parked();
+        app.update(|cx| assert!(cx.windows().is_empty()));
+    }
+    #[test]
+    fn actual_late_cancelled_sibling_cannot_close_current_widget() {
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let parent = app
+            .open_window(size(px(240.), px(60.)), |window, cx| {
+                cx.new(|cx| Parent::new(window, cx))
+            })
+            .unwrap();
+        // A's open completion has not yet been delivered to its owner.
+        // Switching to B must cancel A; closing the late A handle must
+        // neither reenter the parent nor clear B's distinct popup gate.
+        app.update(|cx| {
+            parent
+                .update(cx, |view, window, cx| {
+                    view.toggle_a(window, cx);
+                    view.toggle_b(window, cx);
+                })
+                .unwrap();
+        });
+        settle(&mut app, parent);
+        assert_state(&mut app, parent, false, true);
+        click(&mut app, parent, 40.);
+        assert_state(&mut app, parent, true, false);
+        app.update(|cx| assert!(close_handle(parent.into(), cx)));
+        app.run_until_parked();
+        app.update(|cx| assert!(cx.windows().is_empty()));
+    }
+    struct Nested {
+        popup: PointerPopup,
+        depth: usize,
+    }
+    impl Nested {
+        fn new(window: &Window, cx: &mut Context<Self>, depth: usize) -> Self {
+            Self {
+                popup: PointerPopup::new(window, cx, "nested"),
+                depth,
+            }
+        }
+    }
+    impl Render for Nested {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let depth = self.depth;
+            div().size_full().bg(rgb(0x555555)).child(
+                div()
+                    .id("open-descendant")
+                    .w(px(80.))
+                    .h(px(40.))
+                    .child("Open")
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(move |view, _, window, cx| {
+                            if depth < 2 {
+                                view.popup.toggle(
+                                    anchored_options(window, px(64.), 128., 80.),
+                                    cx,
+                                    move |window, cx| {
+                                        cx.new(|cx| Nested::new(window, cx, depth + 1))
+                                    },
+                                );
+                            }
+                        }),
+                    ),
+            )
+        }
+    }
+    #[test]
+    fn actual_nested_popup_parent_retirement_delivers_descendant_cleanup() {
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let parent = app
+            .open_window(size(px(240.), px(60.)), |window, cx| {
+                cx.new(|cx| Nested::new(window, cx, 0))
+            })
+            .unwrap();
+        settle(&mut app, parent);
+        click(&mut app, parent, 40.);
+        let child = app.update(|cx| {
+            parent
+                .update(cx, |view, _, _| {
+                    view.popup
+                        .visible_handle()
+                        .unwrap()
+                        .downcast::<Nested>()
+                        .unwrap()
+                })
+                .unwrap()
+        });
+        click(&mut app, child, 40.);
+        app.update(|cx| assert_eq!(cx.windows().len(), 3));
+        app.update(|cx| assert!(close_handle(parent.into(), cx)));
+        app.run_until_parked();
+        app.update(|cx| {
+            assert!(
+                cx.windows().is_empty(),
+                "retired parent left a nested window"
+            )
+        });
+    }
+    #[test]
+    fn actual_parent_close_cancels_late_open() {
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let parent = app
+            .open_window(size(px(240.), px(60.)), |window, cx| {
+                cx.new(|cx| Parent::new(window, cx))
+            })
+            .unwrap();
+        app.update(|cx| {
+            parent
+                .update(cx, |view, window, cx| view.toggle_a(window, cx))
+                .unwrap();
+            assert!(close_handle(parent.into(), cx));
+        });
+        app.run_until_parked();
+        app.update(|cx| assert!(cx.windows().is_empty()));
     }
 }
