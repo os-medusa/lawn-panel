@@ -127,6 +127,20 @@ fn direct_row(snapshot: &MenuSnapshot, root: i32, id: i32) -> Option<&MenuItem> 
         .item(id)
         .filter(|row| row.parent == root && row.enabled() && row.visible() && !row.separator())
 }
+/// A rendered row belongs to the snapshot used to build its hit tree.
+/// A same-id replacement in a newer revision is not the action the user
+/// saw, even if the open top-level menu itself remains compatible.
+fn displayed_row(
+    snapshot: &MenuSnapshot,
+    root: i32,
+    id: i32,
+    displayed_revision: u32,
+) -> Option<&MenuItem> {
+    if snapshot.revision != displayed_revision {
+        return None;
+    }
+    direct_row(snapshot, root, id)
+}
 fn in_branch(snapshot: &MenuSnapshot, top: i32, id: i32) -> bool {
     let mut current = id;
     for _ in 0..32 {
@@ -426,13 +440,22 @@ impl ApplicationMenuView {
             cx.notify();
         }
     }
-    fn hover_row(&mut self, id: i32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.lease.get() || !self.chain.borrow().valid {
+    fn hover_row(
+        &mut self,
+        id: i32,
+        displayed_revision: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.lease.get()
+            || !self.chain.borrow().valid
+            || self.chain.borrow().snapshot.revision != displayed_revision
+        {
             return;
         }
         let desired = {
             let chain = self.chain.borrow();
-            direct_row(&chain.snapshot, self.root, id)
+            displayed_row(&chain.snapshot, self.root, id, displayed_revision)
                 .filter(|r| r.submenu())
                 .map(|r| r.id)
         };
@@ -510,19 +533,26 @@ impl ApplicationMenuView {
         });
     }
 
-    fn choose(&mut self, id: i32, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose(
+        &mut self,
+        id: i32,
+        displayed_revision: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (revision, submenu, top_window) = {
             let chain = self.chain.borrow();
             if !self.lease.get() || !chain.valid {
                 return;
             }
-            let Some(row) = direct_row(&chain.snapshot, self.root, id) else {
+            let Some(row) = displayed_row(&chain.snapshot, self.root, id, displayed_revision)
+            else {
                 return;
             };
-            (chain.snapshot.revision, row.submenu(), chain.window)
+            (displayed_revision, row.submenu(), chain.window)
         };
         if submenu {
-            self.hover_row(id, window, cx);
+            self.hover_row(id, displayed_revision, window, cx);
             return;
         }
         // Only the actual left-button release over a current leaf reaches here.
@@ -541,6 +571,7 @@ impl ApplicationMenuView {
         &self,
         row: &MenuItem,
         check: bool,
+        displayed_revision: u32,
         window: &mut Window,
         cx: &mut Context<Self>,
         colors: &ColorProvider,
@@ -643,11 +674,13 @@ impl ApplicationMenuView {
             .left(px(0.))
             .size_full(),
         )
-        .on_mouse_move(cx.listener(move |view, _, window, cx| view.hover_row(id, window, cx)))
+        .on_mouse_move(cx.listener(move |view, _, window, cx| {
+            view.hover_row(id, displayed_revision, window, cx)
+        }))
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(move |view, _, window, cx| {
-                view.choose(id, window, cx);
+                view.choose(id, displayed_revision, window, cx);
                 cx.stop_propagation();
             }),
         )
@@ -700,7 +733,7 @@ impl Render for ApplicationMenuView {
                         ),
                 );
             } else {
-                list = list.child(self.row(row, check, window, cx, &colors));
+                list = list.child(self.row(row, check, snapshot.revision, window, cx, &colors));
             }
         }
         if snapshot
@@ -800,6 +833,33 @@ mod tests {
             assert!(!safe_icon(invalid));
         }
         assert!(safe_icon("document-open-symbolic"));
+    }
+    #[test]
+    fn displayed_leaf_revision_does_not_inherit_replaced_same_id_action() {
+        let old = snapshot();
+        assert_eq!(
+            displayed_row(&old, 1, 4, old.revision).unwrap().label,
+            "One"
+        );
+        let mut current = old.clone();
+        current.revision = old.revision + 1;
+        current
+            .items
+            .iter_mut()
+            .find(|item| item.id == 4)
+            .unwrap()
+            .label = "Completely different action".into();
+        // An open menu can retain its compatible root, but a click on the
+        // old hit tree must not invoke the replacement item under its new revision.
+        assert!(compatible_revision(&old, &current, 1));
+        assert!(displayed_row(&current, 1, 4, old.revision).is_none());
+        assert_eq!(
+            displayed_row(&current, 1, 4, current.revision)
+                .unwrap()
+                .label,
+            "Completely different action"
+        );
+        assert!(displayed_row(&current, 1, 8, current.revision).is_none());
     }
     #[test]
     fn revision_refuses_focus_changed_or_unrelated_menu_but_accepts_own_lazy_rows() {
