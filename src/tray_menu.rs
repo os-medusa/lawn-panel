@@ -433,8 +433,7 @@ impl TrayMenuView {
             popup.offset = point(px(0.), px(0.));
             popup.constraint_adjustment = PopupConstraintAdjustment::FLIP_X
                 | PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::SLIDE_Y
-                | PopupConstraintAdjustment::RESIZE_Y;
+                | PopupConstraintAdjustment::SLIDE_Y;
         }
         let mut path = self.path.clone();
         path.push(id);

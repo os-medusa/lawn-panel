@@ -62,9 +62,12 @@ pub fn anchored_options(
             },
             anchor: PopupAnchor::BottomRight,
             gravity: PopupGravity::BottomLeft,
+            // Keep the original flip/slide behavior. Lawn's current
+            // positioner (ea549f9 xdg_positioner.rs) can score a reversed
+            // flipped+resized range as visible and produce a 1px popup.
+            // The measured workarea cap and scrolling own vertical fitting.
             constraint_adjustment: PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::FLIP_Y
-                | PopupConstraintAdjustment::RESIZE_Y,
+                | PopupConstraintAdjustment::FLIP_Y,
             offset: point(px(0.), px(lawn_panel::bar::POPUP_GAP)),
             grab: false,
         }),
@@ -540,6 +543,37 @@ mod tests {
             )
         });
     }
+    #[test]
+    fn top_popup_fits_display_without_flipped_resize_flag() {
+        let mut app = HeadlessAppContext::with_platform(
+            gpui_platform::current_text_system(),
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let parent = app
+            .open_window(size(px(1920.), px(32.)), |_, cx| cx.new(|_| Child))
+            .unwrap();
+        app.update_window(parent.into(), |_, window, cx| {
+            // Headless platform reports the actual fixture display 1920x1080.
+            // 32 panel +6 gap +6 bottom margin fits a measured long popup.
+            assert_eq!(fit_popup_height(window, cx, 2000.), 1036.);
+            let options = anchored_left_options(window, px(49.), 168., 36.);
+            let WindowKind::AnchoredPopup(popup) = options.kind else {
+                panic!("not a popup");
+            };
+            assert_eq!(
+                popup.constraint_adjustment,
+                PopupConstraintAdjustment::SLIDE_X | PopupConstraintAdjustment::FLIP_Y
+            );
+            assert!(
+                !popup
+                    .constraint_adjustment
+                    .contains(PopupConstraintAdjustment::RESIZE_Y)
+            );
+        })
+        .unwrap();
+    }
+
     #[test]
     fn actual_parent_close_cancels_late_open() {
         let mut app = HeadlessAppContext::with_platform(

@@ -520,8 +520,7 @@ impl ApplicationMenuView {
             popup.offset = point(px(0.), px(0.));
             popup.constraint_adjustment = PopupConstraintAdjustment::FLIP_X
                 | PopupConstraintAdjustment::SLIDE_X
-                | PopupConstraintAdjustment::SLIDE_Y
-                | PopupConstraintAdjustment::RESIZE_Y;
+                | PopupConstraintAdjustment::SLIDE_Y;
         }
         let lease = Rc::new(Cell::new(true));
         self.opened_child = Some((id, lease.clone()));
