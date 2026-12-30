@@ -1576,13 +1576,13 @@ mod tests {
                 return Ok(false);
             }
             *self.0.lock().unwrap() = layout;
-            Self::layout_changed(&emitter)
+            Self::emit_layout_changed(&emitter)
                 .await
                 .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
             Ok(true)
         }
         #[zbus(signal, name = "layoutChanged")]
-        async fn layout_changed(
+        async fn emit_layout_changed(
             emitter: &zbus::object_server::SignalEmitter<'_>,
         ) -> zbus::Result<()>;
     }
