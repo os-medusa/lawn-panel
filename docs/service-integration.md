@@ -61,12 +61,13 @@ audio control, Bluetooth pairing or Settings launch performed by these tests.
 
 ## Native external integrations
 
-- Keyboard layout: existing compositor `org.cutefish.Keyboard1`,
-  `/org/cutefish/Keyboard1`, properties `layout` and `layouts`, original
+- Keyboard layout: Lawn compositor `ru.medusium.lawn.Keyboard1`,
+  `/ru/medusium/lawn/Keyboard`, properties `layout` and `layouts`, existing
   no-arg change signals. The UI only exposes configured IDs when more than
   one exists, and revalidates the unique current service owner and fresh
   advertised membership before `setLayout(s)->b`. No global keyboard grab,
-  user login settings or arbitrary layout-list writes.
+  user login settings or arbitrary layout-list writes. The matching Lawn
+  compositor is required; an older compositor is reported as unavailable.
 - Tray: actual DBusMenu revision and local generation, exact item owner and
   menu pathname, real `AboutToShow` for reachable submenu on native hover,
   fresh item/layout query before leaf Event, and generation-scoped close

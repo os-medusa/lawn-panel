@@ -343,8 +343,8 @@ enum ServiceKind {
     Brightness,
 }
 const CORE: &str = "org.cutefish.Services";
-const KEYBOARD: &str = "org.cutefish.Keyboard1";
-const KEYBOARD_PATH: &str = "/org/cutefish/Keyboard1";
+const KEYBOARD: &str = "ru.medusium.lawn.Keyboard1";
+const KEYBOARD_PATH: &str = "/ru/medusium/lawn/Keyboard";
 const BRIGHT: &str = "org.cutefish.Services.Brightness";
 const BRIGHT_PATH: &str = "/org/cutefish/Services/Brightness";
 struct Worker {
@@ -1556,7 +1556,7 @@ mod tests {
         });
     }
     struct FakeKeyboard(std::sync::Mutex<String>);
-    #[zbus::interface(name = "org.cutefish.Keyboard1")]
+    #[zbus::interface(name = "ru.medusium.lawn.Keyboard1")]
     impl FakeKeyboard {
         #[zbus(property, name = "layout")]
         fn layout(&self) -> String {
@@ -1567,13 +1567,24 @@ mod tests {
             vec!["us".into(), "ru".into()]
         }
         #[zbus(name = "setLayout")]
-        fn set_layout(&self, layout: String) -> bool {
+        async fn set_layout(
+            &self,
+            layout: String,
+            #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+        ) -> zbus::fdo::Result<bool> {
             if !self.layouts().contains(&layout) {
-                return false;
+                return Ok(false);
             }
             *self.0.lock().unwrap() = layout;
-            true
+            Self::layout_changed(&emitter)
+                .await
+                .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?;
+            Ok(true)
         }
+        #[zbus(signal, name = "layoutChanged")]
+        async fn layout_changed(
+            emitter: &zbus::object_server::SignalEmitter<'_>,
+        ) -> zbus::Result<()>;
     }
     #[test]
     fn actual_keyboard_snapshot_and_selection_wire() {
@@ -1586,7 +1597,7 @@ mod tests {
                 .unique_name(":1.2")
                 .unwrap()
                 .serve_at(
-                    KEYBOARD_PATH,
+                    "/ru/medusium/lawn/Keyboard",
                     FakeKeyboard(std::sync::Mutex::new("us".into())),
                 )
                 .unwrap()
@@ -1602,12 +1613,33 @@ mod tests {
                 .await
                 .unwrap();
             let bus = Connection::from_native(client);
+            assert_eq!(KEYBOARD, "ru.medusium.lawn.Keyboard1");
+            assert_eq!(KEYBOARD_PATH, "/ru/medusium/lawn/Keyboard");
             let proxy = bus.proxy(":1.2", KEYBOARD_PATH, KEYBOARD);
+            let changed = Arc::new(AtomicBool::new(false));
+            let observed = changed.clone();
+            let _watch = proxy
+                .on_signal("layoutChanged", move |_| {
+                    observed.store(true, Ordering::Release)
+                })
+                .await
+                .unwrap();
             let snap = read_keyboard(&proxy, ":1.2".into()).await.unwrap();
             assert_eq!(snap.current, "us");
             assert_eq!(snap.layouts, ["us", "ru"]);
             let ok: bool = proxy.call("setLayout", &("ru",)).await.unwrap();
             assert!(ok);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !changed.load(Ordering::Acquire) {
+                assert!(std::time::Instant::now() < end);
+                async_io::Timer::after(std::time::Duration::from_millis(1)).await;
+            }
+            assert_eq!(
+                read_keyboard(&proxy, ":1.2".into()).await.unwrap().current,
+                "ru"
+            );
+            let unconfigured: bool = proxy.call("setLayout", &("de",)).await.unwrap();
+            assert!(!unconfigured);
             assert_eq!(
                 read_keyboard(&proxy, ":1.2".into()).await.unwrap().current,
                 "ru"
