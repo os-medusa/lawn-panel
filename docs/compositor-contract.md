@@ -64,7 +64,7 @@ fallback.
 
 ## Still separate
 
-The existing public Keyboard1 owner supplies actual advertised layouts;
+The `ru.medusium.lawn.Keyboard1` owner supplies actual advertised layouts;
 volume, brightness, account, appearance, Bluetooth, network and SNI use
 their real existing native owners. MPRIS uses the actual standard session
 player protocol. Custom Look/presence/frost/morph, separate module and

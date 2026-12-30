@@ -1242,11 +1242,7 @@ impl Panel {
         .map(|_| ThemeIcon::new("application-x-desktop", bar::ICON_SIZE as f64).element(window, cx))
     }
     #[cfg(feature = "native-protocols")]
-    fn decorate_native(
-        &self,
-        mut root: Div,
-        style: &StripStyle,
-    ) -> Div {
+    fn decorate_native(&self, mut root: Div, style: &StripStyle) -> Div {
         let Some(session) = self.native_session.as_ref() else {
             return root;
         };

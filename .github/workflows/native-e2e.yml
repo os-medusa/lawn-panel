@@ -27,7 +27,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      LAWN_PANEL_TOOLKIT_REV: 2fb00135b617438773b1311426ea1bd83b1b1967
+      LAWN_PANEL_TOOLKIT_REV: edbce85d17a9bae34b53ed2b3a364877daac7b46
       LAWN_COMPOSITOR_REV: ea549f9b44c1774728876da82c3249c24222059e
       LAWN_COMPOSITOR_TOOLKIT_REV: 6e6d8d84eb244cd2f2b67abc627f556a378a10b1
     steps:
@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: os-medusa/lawn-framework
-          ref: 874c104ccbfc2cdab816f8f2e1f47320b2c952ab
+          ref: c1768ac16334df87ec2178bd0c3f8111151603a0
           path: panel/deps/lawn-framework
           persist-credentials: false
       - name: Checkout pinned compositor

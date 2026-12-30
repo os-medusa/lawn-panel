@@ -53,7 +53,7 @@ snapshots close popups and withdraw private content and notifications.
   only when that exact request is accepted locally; no client-side glass
   tint is drawn. Missing material/appearance authority, reduced transparency
   or unmatched configured geometry retains the opaque source fallback.
-- Actual Keyboard1 settings owner supplies uppercase keyboard layout names;
+- Actual Lawn Keyboard1 settings owner supplies uppercase keyboard layout names;
   choose only a current advertised layout. The same source zero-icon gap is
   kept for the text entry. Real account/appearance owners provide settings
   controls including dark mode. D-BusMenu leaf actions are checked against
