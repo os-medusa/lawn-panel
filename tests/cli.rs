@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 use std::process::Command;
 
 fn cli(args: &[&str]) -> std::process::Output {

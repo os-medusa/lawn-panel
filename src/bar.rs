@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Source MenuBarWindow/BarItem geometry and source settings projection.
 //! Reference: os-medusa/cutefish-compositor b9331fe, shell/menubar.
 //! The independent GPUI client uses these same logical-pixel contracts.

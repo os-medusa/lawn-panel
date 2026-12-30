@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Calendar data only: local civil dates, a Monday-first fixed six-week grid,
 //! and month navigation that does not drift across short months.
 use jiff::{Span, civil::Date};

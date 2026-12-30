@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Existing Keyboard1 owner, source MenuBar layout selector; no new layout
 //! configurations and no privileged clipboard/capture or application actions.
 use crate::control::LiveState;

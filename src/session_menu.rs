@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Account menu in the original Cutefish menu-bar order (app_menus_model.cpp,
 //! b9331feaf41b332672d4f0d4302056552a5a8323, copyright 2026 Reion Wong,
 //! BSD-3-Clause). The geometry and colors reuse Lawn Toolkit's source menu

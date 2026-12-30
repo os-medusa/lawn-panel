@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Platform-independent clock and presentation policy for Lawn Panel.
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

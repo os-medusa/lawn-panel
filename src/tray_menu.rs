@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native SNI DBusMenu presentation using Toolkit source metrics and theme.
 //! The existing worker owns D-Bus identity and actions; this view never guesses
 //! an icon, submenu, toggle type, action or service owner.

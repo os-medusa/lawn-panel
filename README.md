@@ -159,7 +159,10 @@ The local qualification used verified exact dependency snapshots.
  
 Source-pinned [service integration and limitations](docs/service-integration.md).
 
-Panel-owned code is MIT; source-adapted files retain their BSD-3-Clause
-notices in `LICENSES/`. Native artwork is preserved with its original notice
+Panel-owned code is MIT. Repetitive source-license headers are retained
+verbatim with their source-path associations in [SOURCE-NOTICES.txt](SOURCE-NOTICES.txt);
+original BSD-3-Clause notices are preserved in `LICENSES/`. Upstream
+attribution identifies the referenced source material, not authorship of the
+independent Rust implementation. Native artwork is preserved with its original notice
 and applicable BSD-3-Clause / Paper CC BY-SA 4.0 license in `assets/cutefish/`.
 Distributors must include these notices and license files.

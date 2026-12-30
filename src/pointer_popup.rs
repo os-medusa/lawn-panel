@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Reusable pointer-only, parent-anchored native popup lifecycle. No keyboard
 //! focus or grab, no guessed compositor-global window coordinates.
 use gpui::{

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! MPRIS projection for the source Control Center. It uses the existing
 //! Toolkit session transport and its executor; no timer or second bus.
 use crate::services::Availability;

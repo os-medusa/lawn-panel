@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Panel-specific projection of the shared Lawn clients. The clients and all
 //! Rc models live on one blocking Lawn EventLoop; GPUI sees owned snapshots.
 use async_channel::{Receiver, Sender};

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Conventional StatusNotifierItem host and DBusMenu consumer.
 //! Independent from compositor-specific Wayland status surfaces.
 use async_channel::{Receiver, Sender};

@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Alpha-only translation of the four-tap texture sampler in the original
 //! Cutefish Toolkit `multi_effect_blur.{h,cpp}` at b7f50cfaec9c6a78c5591e34afbeadcead5c2765.
 //! Source license: assets/cutefish/LICENSE.cutefish. The icon has black ink,

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Native panel symbols using the original Cutefish assets and the shared
 //! Framework/Toolkit Wi-Fi glyphs. No status is invented by this renderer.
 use gpui::{

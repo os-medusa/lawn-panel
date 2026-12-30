@@ -1,5 +1,4 @@
 #![cfg(feature = "tray")]
-// SPDX-License-Identifier: MIT
 //! Actual SNI and DBusMenu fake applications on private dbus-daemon sockets.
 use lawn_panel::tray::{Availability, Command, Snapshot, Tray};
 use std::{

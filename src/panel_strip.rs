@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native GPUI layout of the source Cutefish MenuBar row and plate geometry.
 //! It is shared unchanged by the production window and offscreen fixture.
 use crate::bar::{self, Appearance, Fill};

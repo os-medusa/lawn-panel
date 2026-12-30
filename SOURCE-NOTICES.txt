@@ -1,0 +1,62 @@
+Lawn Panel — centralized source notices
+
+These exact historical and project license headers were moved from
+individual Rust files at source revision 39e6f5c3032f7764a88a5f3124b892345d394acd.
+Their text and associated source paths are retained here. The notices
+record the original licensing and attribution of the referenced source
+material; attribution to an original upstream author is not an assertion
+that the same person authored the independent Lawn Rust implementation.
+This relocation changes no grant or license. See LICENSE (MIT) and
+LICENSES/Cutefish-BSD-3-Clause.txt (original BSD notice and conditions).
+Other provenance comments, vendored notices and licenses remain in place.
+
+MIT — verbatim former comment block:
+
+// SPDX-License-Identifier: MIT
+
+Associated source paths (former starting line):
+src/audio.rs:1
+src/calendar.rs:1
+src/calendar_model.rs:1
+src/compositor_protocols.rs:1
+src/control.rs:1
+src/keyboard_menu.rs:1
+src/lib.rs:1
+src/main.rs:1
+src/notification_center.rs:1
+src/notifications.rs:1
+src/panel.rs:1
+src/pointer_popup.rs:1
+src/popup_glass_wire.rs:1
+src/services.rs:1
+src/session_menu.rs:1
+src/settings.rs:1
+src/symbols.rs:1
+src/symbols/shadow.rs:1
+src/tray.rs:1
+tests/cli.rs:1
+tests/notifications_bus.rs:1
+tests/tray_private_bus.rs:2
+
+BSD-3-Clause — verbatim former comment block:
+
+// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
+// SPDX-License-Identifier: BSD-3-Clause
+
+Associated source paths (former starting line):
+src/application_menu.rs:1
+src/bar.rs:1
+src/media.rs:1
+src/native_icu.rs:1
+src/panel_strip.rs:1
+src/symbols/shadow_mask.rs:1
+src/tray_menu.rs:1
+
+BSD-3-Clause — verbatim former comment block:
+
+// Copyright 2026 Reion Wong <reionwong@gmail.com>
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+Associated source paths (former starting line):
+src/clock_format.rs:1

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Fixed, verified Settings CLI page names. No shell interpolation or
 //! ad-hoc privileged D-Bus dispatch. Do not guess modules when unavailable.
 use std::{io, os::unix::fs::PermissionsExt, process::Command};

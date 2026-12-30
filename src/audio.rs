@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Existing Framework PipeWire session integrated with Toolkit's readiness
 //! dispatcher. One owner, no periodic audio dispatch while connected.
 use crate::services::{Audio, Availability};

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Notification center layout and interactions. Original geometric reference:
 //! Copyright 2026 Reion Wong <reionwong@gmail.com>, BSD-3-Clause;
 //! Cutefish notification_centre.{h,cpp}, b9331feaf41b332672d4f0d4302056552a5a8323.

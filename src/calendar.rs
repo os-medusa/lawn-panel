@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Calendar popup presentation.
 use crate::pointer_popup::{PointerPopup, anchored_options};
 use gpui::{

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Consumer-only, same-connection protocols supplied by the Lawn compositor.
 //! Neither discovering a namespace nor opening a second connection grants
 //! authority. Snapshots are replaced only at protocol transaction boundaries.

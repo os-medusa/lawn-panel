@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Session-only notification history and non-replacing freedesktop service.
 //! Never reads another notification daemon's private data, or persists bodies.
 use async_channel::{Receiver, Sender};

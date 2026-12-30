@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 #[cfg(all(feature = "gui", feature = "desktop"))]
 pub use lawn_panel::symbols;
 use lawn_panel::{APP_ID, Clock, ThemePreference};

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Pointer-only upper-panel controls, backed by shared Framework snapshots.
 use crate::pointer_popup::fit_popup_height;
 use crate::symbols::{

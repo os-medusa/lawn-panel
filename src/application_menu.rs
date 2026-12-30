@@ -1,5 +1,3 @@
-// SPDX-FileCopyrightText: 2026 Reion Wong <reionwong@gmail.com>
-// SPDX-License-Identifier: BSD-3-Clause
 //! Native Panel consumer of the compositor's revisioned application menu.
 //! Geometry and row semantics follow Cutefish b9331fe menu_popup.cpp and
 //! Lawn Toolkit's port of ui/menu.cpp. The generic Toolkit Menu renders into

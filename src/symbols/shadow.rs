@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Source BarIcon silhouette geometry and the narrow GPUI image adapter for
 //! its black alpha-only blur. This is not a rectangular BoxShadow or a
 //! second backdrop renderer.

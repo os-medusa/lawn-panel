@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Standard notifications exercised through a real, isolated bus daemon.
 #![cfg(feature = "tray")]
 use futures_lite::{StreamExt, future};

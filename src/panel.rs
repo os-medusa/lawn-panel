@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MIT
 //! Actual standalone GPUI top layer-shell MenuBar. The original source row
 //! geometry and artwork live in `lawn_panel::{bar,panel_strip,symbols}`.
 use crate::calendar::CalendarPopup;
