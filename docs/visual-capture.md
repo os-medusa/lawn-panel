@@ -5,7 +5,8 @@ formatting; it supplies fixed synthetic service values, not a second bar
 implementation. It never connects to a display, session/system D-Bus, or real
 hardware.
 
-Use the repository's pinned dependencies (`scripts/prepare-deps.sh`) and Rust
+Prepare dependencies with `scripts/prepare-deps.sh` (optionally passing
+`LAWN_PANEL_TOOLKIT_REV` to reproduce a recorded revision) and use Rust
 1.101.0. The normal GUI development stack is required, including ICU and
 Fontconfig. On the isolated Linux runner additionally install
 `mesa-vulkan-drivers`, `fonts-noto-core`, and `fonts-dejavu-core`. Select the

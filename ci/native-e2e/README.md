@@ -27,7 +27,7 @@ no inherited display or real system/session bus, no additional capabilities,
 software Vulkan lavapipe only, no DRM/KMS/seat privileges or hardware. No
 private credentials or external desktop service activation are used.
 The workflow retains actual build/test logs, toolchain, revisions, Git tree and binary
-hashes. The exact **Panel Toolkit** checkout from the client preparation pin
+hashes. The exact **Panel Toolkit** checkout resolved from main at job start
 is independent of the unchanged compositor Toolkit; the runner checks its
 clean HEAD before and after preparation and records both input trees. Manual
 fixture callers must pass `LAWN_PANEL_TOOLKIT_REV` in addition to the existing

@@ -85,7 +85,7 @@ acceptance. See [compositor contract](docs/compositor-contract.md).
 
 ## Build
 
-This repository uses the existing Lawn Framework and Lawn Toolkit, pinned below. They are not bundled or
+This repository pins Lawn Framework and follows the Lawn Toolkit `main` branch. They are not bundled or
 copied into tracked files. Install Rust 1.101, GPUI Wayland development
 dependencies (Wayland, xkbcommon, fontconfig, freetype, Vulkan etc.), PipeWire/SPA development libraries, libclang, ICU development libraries, and a Mesa/Vulkan runtime. Use normal Git authentication if needed for read-only access to the dependency repositories.
 
@@ -100,9 +100,12 @@ cargo run --locked -- --theme light
 cargo run --locked -- --clock
 ```
 
-The preparation script verifies both exact Git commit IDs and substitutes
-only the already-pinned Framework Toolkit sibling path. Native protocols
-also prepare the official GPUI Fast Linux 0.1.24 crate, authenticated by its
+The preparation script resolves Toolkit `refs/heads/main` once, checks out the
+exact detached commit, and verifies both exact Git commit IDs. Set
+`LAWN_PANEL_TOOLKIT_REV=<full commit SHA>` when reproducing a recorded build.
+If Toolkit main changes its dependency graph, review and update `Cargo.lock`
+before building with `--locked`. It substitutes only the pinned Framework
+Toolkit sibling path. Native protocols also prepare the official GPUI Fast Linux 0.1.24 crate, authenticated by its
 locked archive SHA-256, with the narrow audited patch under ignored `deps/`.
 No Cargo cache or system GPUI installation is edited. See the native bridge
 patch for exact lifecycle hooks.

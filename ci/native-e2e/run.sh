@@ -5,7 +5,7 @@ set -euo pipefail
 : "${LAWN_PANEL_TOOLKIT_REV:?}" "${LAWN_COMPOSITOR_REV:?}" "${LAWN_COMPOSITOR_TOOLKIT_REV:?}"
 fixture="$PANEL_SOURCE/ci/native-e2e"
 mkdir -p "$EVIDENCE_DIR"
-# Client and compositor Toolkit pins are deliberately independent. Verify the
+# The resolved client Toolkit and pinned compositor Toolkit are independent. Verify the
 # actual clean client input before applying the separate server fixture.
 panel_head=$(git -C "$PANEL_SOURCE" rev-parse --verify HEAD)
 panel_tree=$(git -C "$PANEL_SOURCE" rev-parse --verify 'HEAD^{tree}')
