@@ -2,7 +2,15 @@
 # The dependency trees remain ignored build inputs, never vendored.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-framework=c1768ac16334df87ec2178bd0c3f8111151603a0
+framework_ref=refs/heads/main
+framework_url=https://github.com/os-medusa/lawn-framework.git
+framework=${LAWN_PANEL_FRAMEWORK_REV:-}
+if [[ -z "$framework" ]]; then
+  framework=$(git ls-remote --exit-code "$framework_url" "$framework_ref" | cut -f1)
+fi
+[[ "$framework" =~ ^[0-9a-f]{40}$ ]] || {
+  echo "Framework revision must be a full Git SHA" >&2; exit 1;
+}
 toolkit_url=https://github.com/os-medusa/lawn-toolkit.git
 toolkit_ref=refs/heads/main
 # Resolve main exactly once. Release/CI callers may provide the recorded SHA
@@ -15,16 +23,7 @@ fi
   echo "Invalid Toolkit revision (expected a full Git SHA)" >&2; exit 1;
 }
 mkdir -p deps
-prepare_one() {
-  local repo=$1 sha=$2 path="deps/$1"
-  if [[ ! -e "$path" ]]; then
-    git clone --no-checkout "https://github.com/os-medusa/$repo.git" "$path"
-    git -C "$path" checkout --detach "$sha"
-  fi
-  [[ "$(git -C "$path" rev-parse HEAD)" == "$sha" ]] || {
-    echo "Refusing unexpected dependency revision: $path" >&2; exit 1;
-  }
-}
+
 # Toolkit follows main for normal builds, including an existing clean,
 # detached prepared checkout. Never discard user edits or a local branch.
 path=deps/lawn-toolkit
@@ -48,22 +47,8 @@ else
 fi
 [[ "$(git -C "$path" rev-parse HEAD)" == "$toolkit" ]]
 printf 'Panel Toolkit revision: %s\n' "$toolkit"
-prepare_one lawn-framework "$framework"
-# Refuse all unexpected changes in the prepared copies. Allow only the exact
-# already-prepared manifest rewrite to remain in a previous local build.
+# The helper permits only the exact generated sibling Toolkit manifest.
+python3 scripts/prepare-framework.py "$framework"
 git -C deps/lawn-toolkit diff --quiet HEAD --
-git -C deps/lawn-framework diff --quiet HEAD -- . ':!Cargo.toml'
-python3 - <<'PY'
-from pathlib import Path
-import subprocess
-p=Path("deps/lawn-framework/Cargo.toml")
-original=subprocess.check_output(["git","-C","deps/lawn-framework","show","HEAD:Cargo.toml"],text=True)
-old='git = "https://github.com/os-medusa/lawn-toolkit", rev = "edbce85d17a9bae34b53ed2b3a364877daac7b46"'
-assert original.count(old)==1, "Unexpected Framework Toolkit pin"
-prepared=original.replace(old,'path = "../lawn-toolkit"')
-if p.read_text() not in (original,prepared):
-    raise SystemExit("Refusing unrelated Framework Cargo.toml edits")
-p.write_text(prepared)
-PY
 
 bash scripts/prepare-gpui-native.sh

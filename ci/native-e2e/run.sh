@@ -34,6 +34,7 @@ git -C "$COMPOSITOR_SOURCE" diff --exit-code HEAD -- Cargo.lock Cargo.toml
 (
   cd "$PANEL_SOURCE"
   bash scripts/prepare-deps.sh
+  cargo generate-lockfile
   [[ "$(git -C deps/lawn-toolkit rev-parse HEAD)" == "$LAWN_PANEL_TOOLKIT_REV" ]]
   [[ -z "$(git -C deps/lawn-toolkit status --porcelain=v1 --untracked-files=all)" ]]
   [[ "$(git -C deps/lawn-framework diff --name-only HEAD --)" == Cargo.toml ]]

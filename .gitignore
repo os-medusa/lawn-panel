@@ -1,2 +1,4 @@
 /target/
 /deps/
+
+/Cargo.lock

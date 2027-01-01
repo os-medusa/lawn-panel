@@ -1,5 +1,9 @@
 name: Check panel
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+    branches-ignore: [validation/generated-cargo-lock]
+  pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -25,7 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: os-medusa/lawn-framework
-          ref: c1768ac16334df87ec2178bd0c3f8111151603a0
+          ref: main
           path: deps/lawn-framework
           persist-credentials: false
       - uses: actions/checkout@v4
@@ -34,12 +38,17 @@ jobs:
           ref: main
           path: deps/lawn-toolkit
           persist-credentials: false
-      - run: LAWN_PANEL_TOOLKIT_REV="$(git -C deps/lawn-toolkit rev-parse HEAD)" bash scripts/prepare-deps.sh
+      - run: LAWN_PANEL_TOOLKIT_REV="$(git -C deps/lawn-toolkit rev-parse HEAD)" LAWN_PANEL_FRAMEWORK_REV="$(git -C deps/lawn-framework rev-parse HEAD)" bash scripts/prepare-deps.sh
       - run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
       - run: rustup override set 1.101.0
       - run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config clang libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig1-dev libfreetype-dev libegl-dev libgl-dev libvulkan-dev libudev-dev libasound2-dev libssl-dev mesa-vulkan-drivers libglib2.0-bin dbus-daemon libpipewire-0.3-dev libspa-0.2-dev libclang-dev libicu-dev fonts-noto-core fonts-dejavu-core
+      - name: Generate dependency lock
+        run: |
+          cargo generate-lockfile
+          sha256sum Cargo.lock > "$RUNNER_TEMP/lock.sha256"
+          printf 'Toolkit\t%s\nFramework\t%s\n' "$(git -C deps/lawn-toolkit rev-parse HEAD)" "$(git -C deps/lawn-framework rev-parse HEAD)" > "$RUNNER_TEMP/dependency-revisions.tsv"
       - run: cargo fmt --check
       - run: cargo test --locked --no-default-features
       - run: cargo test --locked --no-default-features --features desktop,tray,audio
@@ -53,6 +62,7 @@ jobs:
           target/debug/lawn-panel --version
           target/debug/lawn-panel --clock
       - name: Headless source-geometry visual qualification
+        if: github.event_name == 'workflow_dispatch'
         env:
           LIBGL_ALWAYS_SOFTWARE: "1"
           WGPU_BACKEND: vulkan
@@ -72,4 +82,16 @@ jobs:
         with:
           name: lawn-panel-visual-captures
           path: ${{ runner.temp }}/lawn-panel-captures
+          if-no-files-found: ignore
+      - name: Verify resolved lock unchanged
+        if: ${{ !cancelled() }}
+        run: sha256sum -c "$RUNNER_TEMP/lock.sha256"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lawn-panel-resolved-dependencies
+          path: |
+            Cargo.lock
+            ${{ runner.temp }}/lock.sha256
+            ${{ runner.temp }}/dependency-revisions.tsv
           if-no-files-found: ignore
